@@ -536,6 +536,7 @@ fn gen_too_long_refused_before_building() {
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     });
     assert!(too_long(&o) && o.diags.iter().any(|d| d.message.contains("cells")), "{:?}", o.diags);
 }
