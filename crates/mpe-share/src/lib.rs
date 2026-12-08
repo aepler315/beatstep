@@ -13,6 +13,17 @@ use mpe_physics::{normalize, PhysicsSpec};
 use serde_json::{json, Value};
 
 pub const SHARE_SCHEMA: &str = "mpe.share/1";
+/// Largest sample a share may carry: integers above 2^53 - 1 have no exact JSON spelling.
+pub const MAX_SHARE_SAMPLE: i64 = (1 << 53) - 1;
+
+fn share_samples_in_range(beats: &Value) -> bool {
+    let ok = |x: &Value| x.as_i64().is_some_and(|s| (0..=MAX_SHARE_SAMPLE).contains(&s));
+    let all = |a: &Value, f: &dyn Fn(&Value) -> bool| a.as_array().is_none_or(|xs| xs.iter().all(f));
+    all(&beats["beats"], &ok)
+        && all(&beats["onsets"], &|p| ok(&p[0]))
+        && all(&beats["free_regions"], &|p| ok(&p[0]) && ok(&p[1]))
+}
+
 /// Largest share accepted, compressed and inflated (bytes).
 pub const MAX_SHARE: usize = 8 << 20;
 pub const MAX_INFLATED: usize = 64 << 20;
@@ -308,6 +319,13 @@ fn import_parsed(sh: &Share, pcm: &[f32], diags: &mut Diagnostics) -> Option<Imp
     }
     // rebuild the level from the shared artifacts
     let v = &sh.json;
+    // Beat, onset and free-region samples must be exact JSON integers (below 2^53) before the
+    // overrides do arithmetic on them; anything else cannot come from a real analysis
+    // (SPEC-NOTES 83h).
+    if !share_samples_in_range(&v["beats"]) {
+        diags.push(Diag::warning("SHARE_FIELD", "The share's beat times are out of range, so no level is built."));
+        return finish(sh, None, map, matched, options, diags);
+    }
     let beats = match v["override"].is_object() {
         true => {
             let r = mpe_beat::overrides::apply(&v["beats"], &v["override"]);
