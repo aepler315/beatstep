@@ -283,7 +283,8 @@ fn gen08_windows_match_rules() {
             .max(0)
             .min(t - start);
             assert_eq!(e, want_e, "d{d} action {i}: early window");
-            // L = W_t cut so the late landing (holds h ± hold_tol) precedes the next late edge.
+            // L = W_t cut so the late landing (holds h ± hold_tol) lands within the jump buffer
+            // of the next on-beat press (C6, SPEC-NOTES 34f).
             let hold = g("hold_ticks") as u32;
             let dy = g("dy");
             let hmin = hold.saturating_sub(diff.hold_tol as u32).max(1);
@@ -291,7 +292,7 @@ fn gen08_windows_match_rules() {
             let maxland = (hmin..=hseq).filter_map(|h| table.landing(h, dy)).max().unwrap() as i64;
             let tn = acts.get(i + 1).map(|n| n["tick"].as_i64().unwrap());
             let want_l = match tn {
-                Some(tn) => wt.min(tn + wt - t - maxland),
+                Some(tn) => wt.min(tn + p.jump_buffer_ticks as i64 - t - maxland),
                 None => l, // the goal bound is internal
             };
             assert_eq!(l, want_l, "d{d} action {i}: late window");
@@ -299,6 +300,48 @@ fn gen08_windows_match_rules() {
             prev_latest = Some(g("land_latest_tick"));
         }
     }
+}
+
+/// C6 (SPEC-NOTES 34f): a late press held to `hold + hold_tol` lands within the jump buffer of
+/// the next on-beat press, and `land_latest_tick` counts that hold.
+#[test]
+fn gen08b_long_late_holds_leave_the_next_press_alive() {
+    let p = physics();
+    let buffer = p.jump_buffer_ticks as i64;
+    let n = 128;
+    let mut cases: Vec<(String, Value, Value, u8)> = (1..=5u8)
+        .map(|d| (format!("click d{d}"), fixture("beats_click_120"), fixture("structure_ABABCB"), d))
+        .collect();
+    cases.push(("synth d3".into(), synth_beats(120, n, 9, &[(80, 100)]), synth_structure(n, "ABCB", 2, &[2]), 3));
+    let mut table = mpe_physics::JumpTable::new(&p, 8);
+    let full = table.full_hold;
+    let mut checked = 0;
+    for (name, b, s, d) in cases {
+        let rules = TileRules::default_for(&p.id());
+        let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, 0));
+        assert_eq!(o.report["passed"], true, "{name}: {}", o.report["failures"]);
+        let tol = mpe_gen::difficulty(d).hold_tol as u32;
+        let acts = o.level["actions"].as_array().unwrap();
+        for (i, w) in acts.windows(2).enumerate() {
+            let (a, nx) = (&w[0], &w[1]);
+            if a["kind"] != "jump" || nx["kind"] != "jump" {
+                continue;
+            }
+            let g = |v: &Value, k: &str| v[k].as_i64().unwrap();
+            let hold = g(a, "hold_ticks") as u32;
+            let hseq = (hold + tol).min(full);
+            let Some(fl) = table.landing(hseq, g(a, "dy")) else { continue };
+            let long_late = g(a, "tick") + g(a, "window_late_ticks") + fl as i64;
+            assert!(g(a, "land_latest_tick") >= long_late, "{name} action {i}: latest landing misses the long hold");
+            let first_press = g(nx, "tick") - g(nx, "window_early_ticks");
+            assert!(
+                long_late <= first_press + buffer,
+                "{name} action {i}: lands at {long_late}, after the next press at {first_press} + {buffer}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "only {checked} pairs checked");
 }
 
 #[test]

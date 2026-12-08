@@ -145,13 +145,33 @@ pub fn verify(v: &VerifyInput) -> Verified {
         let need_x = if a.flat { i64::MIN } else { a.a * U };
         let mut ok_at: BTreeMap<i64, bool> = BTreeMap::new();
         let mut all = true;
-        for pr in probes(a.early, a.late, a.hold, a.hold_min, v.full_hold) {
-            let good = matches!(run_jump(p, &world, b0, t0, a.t, pr),
-                RunEnd::Landed { ty, x, .. } if ty == a.land_ty && x + w > need_x);
+        let mut latest = i64::MIN;
+        for pr in probes(a.early, a.late, a.hold, a.hold_min, a.hold_seq, v.full_hold) {
+            let end = run_jump(p, &world, b0, t0, a.t, pr);
+            let good = matches!(end, RunEnd::Landed { ty, x, .. } if ty == a.land_ty && x + w > need_x);
+            if let (true, RunEnd::Landed { tick, .. }) = (pr.hold <= a.hold_seq, end) {
+                latest = latest.max(tick);
+            }
             if pr.hold == a.hold {
                 ok_at.insert(pr.off, good);
             }
             all &= good;
+        }
+        // Sequencing (C6): the latest landing within the hold band must still leave the next
+        // jump's earliest press inside the jump buffer.
+        if let Some(b) = v.acts.get(i + 1).filter(|b| b.kind == Kind::Jump && latest > i64::MIN) {
+            let buffer = p.jump_buffer_ticks as i64;
+            if latest > b.t - b.early + buffer {
+                failures.push(Failure {
+                    check: "sequencing",
+                    action: Some(i),
+                    detail: format!(
+                        "latest landing {latest} (hold up to {}) comes after the next press at {} plus the {buffer}-tick buffer",
+                        a.hold_seq,
+                        b.t - b.early
+                    ),
+                });
+            }
         }
         let early_ok = (0..=a.early).take_while(|&e| ok_at.get(&-e) == Some(&true)).last().unwrap_or(0);
         let late_ok = (0..=a.late).take_while(|&e| ok_at.get(&e) == Some(&true)).last().unwrap_or(0);
