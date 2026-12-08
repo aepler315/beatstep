@@ -9,6 +9,7 @@ import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
 import { warpAudio } from './timemap.js';
+import { MAX_PAD_SECONDS } from './chunks.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -18,7 +19,7 @@ const state = {
   defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
-  song: null, // { name, beats, structure, rate, channels, frames, pcm, imported, source: the decoded PCM before any share's warp }
+  song: null, // { name, beats, structure, rate, channels, frames, pcm, pcm0: the decoded PCM before any share's warp, imported }
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
   difficulty: 3, // of the current level
@@ -90,7 +91,7 @@ $('file').addEventListener('change', async (e) => {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
-    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm };
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
@@ -151,13 +152,20 @@ $('share').addEventListener('click', async () => {
   }
 });
 
-function useShared(out) {
+// Moves the recipient's audio onto the sharer's timeline through the share's time map (07 sec 6,
+// 08 sec 5; from the decoded audio each time, so an identity map restores it) and shows the
+// shared level. The running session ends first: its loop and audio would go on with the old
+// level on the new PCM. False, with nothing changed, when the map needs more padding than the
+// budget.
+function useShared(out, map) {
+  if (!warpAudio(state.song, map, endSession)) return false;
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
   state.song.structure = JSON.stringify(out.structure);
   state.song.imported = true;
   state.level = out;
   showLevel(out);
+  return true;
 }
 
 $('sharefile').addEventListener('change', async (e) => {
@@ -184,11 +192,15 @@ $('sharefile').addEventListener('change', async (e) => {
       status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
       return;
     }
+    if (!useShared(out, out.map)) {
+      state.shared = out;
+      $('sharedplay').hidden = false;
+      status(`${title}: lining your file up with it would need more than ${MAX_PAD_SECONDS / 60} minutes of added silence, so your own level stays. You can play the shared level anyway.`);
+      return;
+    }
     // this import supersedes an earlier one that did not match
     state.shared = null;
     $('sharedplay').hidden = true;
-    warpAudio(state.song, out.map);
-    useShared(out);
     const notes = warn.map((d) => d.message).join(' ');
     status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);
   } catch (err) {
@@ -197,8 +209,7 @@ $('sharefile').addEventListener('change', async (e) => {
 });
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
-  warpAudio(state.song, { kind: 'identity' }); // play anyway: identity map (13 sec 6.2)
-  useShared(state.shared);
+  useShared(state.shared, { kind: 'identity' }); // play anyway: identity map (13 sec 6.2)
   state.shared = null;
   $('sharedplay').hidden = true;
   status('Playing the shared level on your file; it may not line up with the music.');
@@ -250,7 +261,11 @@ async function play() {
     auto_jump: $('autojump').checked,
     wide_windows: $('wide').checked,
   };
-  const heardOffset = outputLatencyUs(ctx) + settings.offsetUs;
+  // One latency for the whole session: the Game subtracts it from every context time, and
+  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree.
+  const latencyUs = outputLatencyUs(ctx);
+  const ctxNow = (perfMs) => ctxUsAt(ctx, perfMs, latencyUs);
+  const heardOffset = latencyUs + settings.offsetUs;
   const game = new Game(JSON.stringify(level.level), song.beats, JSON.stringify(level.physics), JSON.stringify(assists), heardOffset);
   state.game = game;
   const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, channel: (c, from, n) => song.pcm[c].subarray(from, from + n) };
@@ -267,7 +282,7 @@ async function play() {
   player.start(s0, startAt, assists.speed_permille);
 
   // A change made while paused (page hidden) acts where play resumes (frame.js).
-  const controls = new Controls((buttons, tMs) => applyInput(game, ctxUsAt(ctx, tMs), buttons), {
+  const controls = new Controls((buttons, tMs) => applyInput(game, ctxNow(tMs), buttons), {
     oneButton: $('onebutton').checked,
   });
   controls.attach($('screen'));
@@ -295,7 +310,7 @@ async function play() {
 
   document.onvisibilitychange = () => {
     if (document.hidden && game.playing()) {
-      game.pause(ctxUsAt(ctx, performance.now()));
+      game.pause(ctxNow(performance.now()));
       player.stop();
       status('Paused. Press Resume.');
       $('resume').disabled = false;
@@ -303,7 +318,7 @@ async function play() {
   };
   $('resume').onclick = () => {
     const at = ctx.currentTime + 0.1;
-    const s = game.pause(ctxUsAt(ctx, performance.now()));
+    const s = game.pause(ctxNow(performance.now()));
     game.start(at * 1e6, s);
     player.start(s, at, assists.speed_permille);
     $('resume').disabled = true;
@@ -314,7 +329,7 @@ async function play() {
   const tick = () => {
     if (!running) return;
     controls.pollGamepads();
-    const now = ctxUsAt(ctx, performance.now());
+    const now = ctxNow(performance.now());
     if (game.playing()) {
       // Behind by more than 60 ticks (13 sec 3.2): pause, catch up, resume in step. A death
       // or the goal reached while catching up comes back in `r` and is handled below.
@@ -381,14 +396,17 @@ async function useTileset(r) {
   if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
-  status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}.`);
+  status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);
   if (state.song) await generate();
 }
 $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
-  if (f) {
-    state.tilesetUrl = '';
+  if (!f) return;
+  state.tilesetUrl = '';
+  try {
     await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+  } catch (err) {
+    status(`Could not read the tileset: ${err.message || err}`);
   }
 });
 $('tsfetch').addEventListener('click', async () => {

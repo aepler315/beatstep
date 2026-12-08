@@ -166,10 +166,17 @@ export class Player {
   }
 }
 
-/** Context time (µs) at `performance.now()`-domain time `perfMs`, via getOutputTimestamp. */
-export function ctxUsAt(ctx, perfMs) {
+/**
+ * Context time (µs) at `performance.now()`-domain time `perfMs`, on the scheduling clock
+ * (`currentTime`, where `start(when)` places sound): `ctx_position` in 12 sec 1, which the
+ * Game's timeline turns into song time heard by subtracting `latencyUs` and the audio offset.
+ * getOutputTimestamp gives the context time reaching the speakers, which already trails the
+ * scheduling clock by the output latency, so that latency is added back here and subtracted
+ * once, in the timeline. Pass the same `latencyUs` the Game was built with, so the two cancel.
+ */
+export function ctxUsAt(ctx, perfMs, latencyUs = outputLatencyUs(ctx)) {
   const ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
-  if (ts && ts.performanceTime) return (ts.contextTime + (perfMs - ts.performanceTime) / 1000) * 1e6;
+  if (ts && ts.performanceTime) return (ts.contextTime + (perfMs - ts.performanceTime) / 1000) * 1e6 + latencyUs;
   return ctx.currentTime * 1e6 - (performance.now() - perfMs) * 1000;
 }
 

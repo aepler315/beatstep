@@ -3,6 +3,8 @@
 // canonical analysis rate: `offset` (a shift), `linear` (`s_bundle = a·s_recipient + c`) or
 // `anchors` (piecewise linear through `[s_bundle, s_recipient]` pairs, for drift).
 
+import { alignSong, MAX_PAD_SECONDS } from './chunks.js';
+
 export const SR = 22050; // canonical analysis rate
 
 // Recipient sample for a bundle sample. Mirrors `TimelineMap::to_recipient` and
@@ -28,38 +30,26 @@ export function toRecipient(map, s) {
   return (s - map.c) / map.a;
 }
 
-// Shifts `song.pcm` (one Float32Array per channel at `song.rate`) so that
-// `s_share = s + offset`.
-export function alignAudio(song, offsetSamples) {
-  const shift = Math.round((offsetSamples * song.rate) / SR);
-  if (!shift) return;
-  song.pcm = song.pcm.map((ch) => {
-    const out = new Float32Array(Math.max(0, ch.length + shift));
-    if (shift > 0) out.set(ch, shift);
-    else out.set(ch.subarray(-shift));
-    return out;
-  });
-  song.frames = song.pcm[0].length;
-}
-
-// Resamples `song` onto the bundle's timeline: a shift for an offset map, linear
-// interpolation through the map otherwise. The result keeps `song.rate`. A map is always
-// computed against the decoded file, so every call starts again from the PCM the song had
-// before its first warp (kept in `song.source`); an identity map restores it.
-export function warpAudio(song, map) {
-  if (!song.source) song.source = { pcm: song.pcm, frames: song.frames };
-  song.pcm = song.source.pcm;
-  song.frames = song.source.frames;
-  if (map.kind === 'identity') return;
-  if (map.kind === 'offset') {
-    alignAudio(song, map.offset_samples);
-    return;
-  }
+// Resamples `song` onto the bundle's timeline: a shift for an offset map (`alignSong`),
+// linear interpolation through the map otherwise. The result keeps `song.rate`. A map is
+// always computed against the decoded file, so every call starts again from the decoded PCM
+// (`song.pcm0`, taken from `song.pcm` on the first call); an identity map restores it.
+// `stop` ends whatever plays the song before its PCM is replaced. Returns false, with `stop`
+// not called and the song untouched, when the warped audio would be more than
+// `MAX_PAD_SECONDS` longer than the decoded audio (a tampered map can ask for any length;
+// SPEC-NOTES 83e).
+export function warpAudio(song, map, stop = () => {}) {
+  if (!song.pcm0) song.pcm0 = song.pcm;
+  if (map.kind === 'identity') return alignSong(song, 0, SR, stop);
+  if (map.kind === 'offset') return alignSong(song, map.offset_samples, SR, stop);
+  const src = song.pcm0;
+  const frames = src[0].length;
   const r = song.rate / SR;
   // bundle length: where the recipient's last sample lands
-  const last = map.kind === 'anchors' ? bundleOf(map, song.frames / r) : map.a * (song.frames / r) + map.c;
+  const last = map.kind === 'anchors' ? bundleOf(map, frames / r) : map.a * (frames / r) + map.c;
   const n = Math.max(0, Math.round(last * r));
-  song.pcm = song.pcm.map((ch) => {
+  if (!Number.isFinite(n) || n > frames + MAX_PAD_SECONDS * song.rate) return false;
+  const pcm = src.map((ch) => {
     const out = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const p = toRecipient(map, i / r) * r;
@@ -71,7 +61,10 @@ export function warpAudio(song, map) {
     }
     return out;
   });
-  song.frames = song.pcm[0].length;
+  stop();
+  song.pcm = pcm;
+  song.frames = n;
+  return true;
 }
 
 // Inverse of toRecipient for an anchor map (bisection; the map is increasing).

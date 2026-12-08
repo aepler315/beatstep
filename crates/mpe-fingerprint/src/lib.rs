@@ -227,6 +227,11 @@ impl Print {
             .unwrap_or_default();
         check_bounds(frames, &windows)?;
         let frames = frames as u32;
+        // a match's offset is `td − tq` frames, so an anchor past the song would put the
+        // recipient's audio that far into it (and the player would pad that much silence)
+        if let Some(&(_, t)) = records.iter().find(|&&(_, t)| t >= frames) {
+            return Err(format!("a record's anchor frame {t} is past the song's {frames} frames"));
+        }
         let onset = match v["onset_excerpt"].as_str() {
             Some(s) => STANDARD.decode(s.as_bytes()).map_err(|_| "onset_excerpt is not valid base64".to_string())?,
             None => Vec::new(),

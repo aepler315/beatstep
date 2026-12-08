@@ -82,7 +82,8 @@ impl Song {
         let intensity = (0..n).map(|i| raw.get(i).copied().unwrap_or(500).clamp(0, 1000)).collect();
         let mut downbeat = vec![false; n];
         for d in ints(&b["downbeats"]) {
-            if d >= 0 && (d as usize) < n {
+            // Compared as u64: `as usize` would wrap a large index onto a real beat on 32-bit targets.
+            if u64::try_from(d).is_ok_and(|d| d < n as u64) {
                 downbeat[d as usize] = true;
             }
         }
@@ -174,6 +175,13 @@ pub struct Bars {
     pub of_beat: Vec<(usize, usize)>,
 }
 
+/// An imported count or index, bounded by `len` while still `u64`: `as usize` truncates on 32-bit
+/// targets, so an unbounded cast could resolve the same artifact differently there. Callers pass a
+/// `len` at and past which every value gives the same result.
+pub fn bounded(v: u64, len: usize) -> usize {
+    v.min(len as u64) as usize
+}
+
 /// Resolve the structure against the beats. A structure that does not fit (no sections, bad
 /// indexes) becomes one section over the whole song, and a song with no beats is one
 /// free-play section.
@@ -183,7 +191,11 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
         .as_array()
         .map(|a| {
             a.iter()
-                .filter_map(|b| Some((b["start_beat"].as_u64()? as usize, b["meter"].as_u64()?.max(1) as usize)))
+                // Every use treats a start at or past the last beat alike, and every meter above
+                // `2n + 1` alike (bar offsets, half-bar check, one-bar lookups, `b % meter`).
+                .filter_map(|b| {
+                    Some((bounded(b["start_beat"].as_u64()?, n), bounded(b["meter"].as_u64()?.max(1), 2 * n + 2)))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -206,7 +218,11 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
     let phrases_v: Vec<(usize, usize)> = st["phrases"]
         .as_array()
         .map(|a| {
-            a.iter().filter_map(|p| Some((p["start_bar"].as_u64()? as usize, p["bars"].as_u64()? as usize))).collect()
+            // Bar indexes at or past `bars_v.len()` resolve alike (`bar_beat` gives `None`).
+            let nb = bars_v.len();
+            a.iter()
+                .filter_map(|p| Some((bounded(p["start_bar"].as_u64()?, nb), bounded(p["bars"].as_u64()?, nb))))
+                .collect()
         })
         .unwrap_or_default();
     let bar_beat = |bar: usize| -> Option<usize> { bars_v.get(bar).map(|b| b.0.min(n)) };
@@ -224,10 +240,10 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
             ok = false;
             break;
         };
-        let (sp, np) = (sp as usize, np.max(1) as usize);
-        let mut ph = Vec::new();
         // Imported counts can be huge: only indexes below `phrases_v.len()` resolve.
-        for p in sp..sp.saturating_add(np).min(phrases_v.len()) {
+        let (sp, np) = (bounded(sp, phrases_v.len()), bounded(np.max(1), phrases_v.len()));
+        let mut ph = Vec::new();
+        for p in sp..(sp + np).min(phrases_v.len()) {
             if let Some(pb) = phrase_beats(p) {
                 ph.push(pb);
             }

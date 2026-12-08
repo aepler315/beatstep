@@ -30,10 +30,19 @@ export const cacheKey = (sha) => `sha256:${String(sha).replace(/^sha256:/, '')}`
 export const cached = (sha) => tx('readonly', (s) => s.get(cacheKey(sha)));
 export const cache = (sha, bytes) => tx('readwrite', (s) => s.put(bytes, cacheKey(sha)));
 
-/** Validates and caches package bytes. Returns `{ ok, package_sha256, diagnostics, bytes }`. */
+/**
+ * Validates and caches package bytes. Returns `{ ok, package_sha256, diagnostics, bytes }`, plus
+ * `cache_warning` when a valid package could not be cached (no IndexedDB, over quota): the
+ * package is still used, only not kept for next time.
+ */
 export async function accept(bytes, expectedSha = '') {
   const r = JSON.parse(tileset_check(bytes, expectedSha));
-  if (r.ok) await cache(r.package_sha256, bytes);
+  if (!r.ok) return { ...r, bytes };
+  try {
+    await cache(r.package_sha256, bytes);
+  } catch (err) {
+    return { ...r, bytes, cache_warning: `not cached for next time (${(err && err.message) || err})` };
+  }
   return { ...r, bytes };
 }
 
@@ -41,7 +50,8 @@ export async function accept(bytes, expectedSha = '') {
 export async function fetchTileset(url, expectedSha = '') {
   if (!/^https:\/\//i.test(url)) throw new Error('Only https:// links are fetched.');
   if (expectedSha) {
-    const hit = await cached(expectedSha);
+    // A cache that cannot be read is a miss: the link is downloaded instead.
+    const hit = await cached(expectedSha).catch(() => null);
     if (hit) return { ok: true, package_sha256: cacheKey(expectedSha), diagnostics: [], bytes: hit, from_cache: true };
   }
   const cap = tileset_max_bytes();
