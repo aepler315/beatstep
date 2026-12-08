@@ -348,6 +348,8 @@ pub struct Plan {
     pub end_tick: i64,
     /// Motif of each label index: slot -> (verb, class) of its first occurrence.
     pub motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
+    /// With a transfer: `(actions copied from a studio action, actions in aligned bars)`.
+    pub transferred: Option<(usize, usize)>,
 }
 
 pub struct PlanInputs<'a> {
@@ -359,6 +361,40 @@ pub struct PlanInputs<'a> {
     /// Landing tick of the 1-tick-hold jump at Δy = 0 (`min_flight`).
     pub min_flight: i64,
     pub air_jumps: bool,
+    /// Live-version transfer from a studio plan (10 sec 7).
+    pub transfer: Option<&'a TransferPlan>,
+}
+
+/// What a live take borrows from its studio level (10 sec 7), resolved to bars.
+#[derive(Debug, Clone, Default)]
+pub struct TransferPlan {
+    /// For every live bar (structure order), the studio bar it is aligned to.
+    pub pair: Vec<Option<usize>>,
+    /// Studio actions by studio bar: slot within the bar -> (verb, class).
+    pub studio_bar: BTreeMap<usize, BTreeMap<u32, (Verb, Class)>>,
+    /// Label index of every studio bar.
+    pub studio_label: Vec<u32>,
+    /// The studio plan's motifs by label index.
+    pub studio_motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
+}
+
+/// Bar start beats from a structure artifact.
+pub fn bar_starts(st: &Value) -> Vec<usize> {
+    st["bars"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|b| Some(b["start_beat"].as_u64()? as usize)).collect())
+        .unwrap_or_default()
+}
+
+/// The bar (index into `starts`) holding `beat`, if any.
+pub fn bar_of(starts: &[usize], beat: usize) -> Option<usize> {
+    let k = starts.partition_point(|&s| s <= beat);
+    k.checked_sub(1)
+}
+
+/// Slot within its bar (the bar offset stripped).
+pub fn slot_in_bar(slot: u32) -> u32 {
+    slot % 64
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
@@ -639,6 +675,33 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     let mut per_section: Vec<BTreeMap<u32, (Verb, Class)>> = vec![BTreeMap::new(); sections.len()];
     let mut order: Vec<usize> = (0..sections.len()).collect();
     order.sort_by_key(|&i| (sections[i].repeat_index, i));
+    // Transfer: live label index -> studio label index, by majority over aligned bars, ties to
+    // the smaller studio label index (08 sec 4.5).
+    let starts = bar_starts(inp.structure);
+    let mut label_to: BTreeMap<u32, u32> = BTreeMap::new();
+    if let Some(t) = inp.transfer {
+        let mut votes: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for sec in &sections {
+            for (bi, &sb) in starts.iter().enumerate() {
+                if sb >= sec.start_beat && sb < sec.end_beat {
+                    if let Some(Some(st)) = t.pair.get(bi) {
+                        if let Some(&sl) = t.studio_label.get(*st) {
+                            *votes.entry((sec.label_index, sl)).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (&(li, sl), &v) in &votes {
+            let better = match label_to.get(&li) {
+                None => true,
+                Some(&cur) => v > votes[&(li, cur)],
+            };
+            if better {
+                label_to.insert(li, sl);
+            }
+        }
+    }
     for &si in &order {
         let sec = &sections[si];
         let slots: std::collections::BTreeSet<u32> =
@@ -648,7 +711,15 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         let m = match base {
             None => {
                 let mut rng = Pcg32::from_seed(derive_seed(inp.plan_key, "gen/motif", li.saturating_mul(256)));
-                let m: BTreeMap<u32, (Verb, Class)> = slots.iter().map(|&s| (s, draw(&mut rng, &w))).collect();
+                // A mapped label starts from the studio label's motif (10 sec 7 step 3).
+                let studio = label_to.get(&li).and_then(|sl| inp.transfer.and_then(|t| t.studio_motifs.get(sl)));
+                let m: BTreeMap<u32, (Verb, Class)> = slots
+                    .iter()
+                    .map(|&s| {
+                        let st = studio.and_then(|m| m.get(&s).copied()).filter(|&(v, _)| w[v as usize] > 0);
+                        (s, st.unwrap_or_else(|| draw(&mut rng, &w)))
+                    })
+                    .collect();
                 motifs.insert(li, m.clone());
                 m
             }
@@ -687,10 +758,35 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         per_section[si] = m;
     }
     let mut actions = Vec::with_capacity(acts.len());
+    let mut moved = (0usize, 0usize);
     for (i, &(p, s)) in acts.iter().enumerate() {
-        let (verb, class) = per_section[s].get(&p.slot).copied().unwrap_or((Verb::Gap, Class::Flat));
+        let (mut verb, mut class) = per_section[s].get(&p.slot).copied().unwrap_or((Verb::Gap, Class::Flat));
+        // An aligned bar copies the studio action in the same slot (10 sec 7 step 2).
+        if let Some(t) = inp.transfer {
+            let sb = bar_of(&starts, p.beat).and_then(|b| t.pair.get(b).copied().flatten());
+            if let Some(sb) = sb {
+                moved.1 += 1;
+                if let Some(&(v, c)) = t.studio_bar.get(&sb).and_then(|m| m.get(&slot_in_bar(p.slot))) {
+                    if w[v as usize] > 0 {
+                        verb = v;
+                        class = c;
+                        moved.0 += 1;
+                    }
+                }
+            }
+        }
         let group_end = acts.get(i + 1).is_none_or(|(q, _)| q.phrase != p.phrase);
         actions.push(Planned { p, section: s, verb, class, group_end });
     }
-    Plan { sections, actions, grid_ticks, beat_ticks: song.ticks.clone(), min_spacing, start_tick, end_tick, motifs }
+    Plan {
+        sections,
+        actions,
+        grid_ticks,
+        beat_ticks: song.ticks.clone(),
+        min_spacing,
+        start_tick,
+        end_tick,
+        motifs,
+        transferred: inp.transfer.map(|_| moved),
+    }
 }

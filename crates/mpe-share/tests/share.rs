@@ -44,6 +44,7 @@ fn fixture() -> &'static Fixture {
             rules: &rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         })
         .value
         .expect("level");

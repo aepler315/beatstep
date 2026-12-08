@@ -33,6 +33,7 @@ fn run(
         rules,
         params,
         check_softlocks: true,
+        transfer: None,
     });
     out.value.ok_or_else(|| serde_json::to_string(&out.diags).unwrap())
 }

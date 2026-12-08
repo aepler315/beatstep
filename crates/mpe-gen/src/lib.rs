@@ -43,6 +43,52 @@ pub struct GenInput<'a> {
     pub params: &'a GenParams,
     /// Run the reachability graph in verification (always on outside benchmarks).
     pub check_softlocks: bool,
+    /// Live-version transfer from a studio level (10 sec 7).
+    pub transfer: Option<&'a Transfer<'a>>,
+}
+
+/// A studio level to borrow from (10 sec 7): the version alignment with this song as A and
+/// the studio song as B, and the studio level's plan and structure.
+pub struct Transfer<'a> {
+    pub alignment: &'a Value,
+    pub alignment_id: &'a str,
+    pub reference_level_key: &'a str,
+    pub reference_plan: &'a Plan,
+    pub reference_structure: &'a Value,
+}
+
+impl Transfer<'_> {
+    /// Resolves the alignment and the studio plan to bars.
+    pub fn resolve(&self, live_bars: usize) -> plan::TransferPlan {
+        let mut pair = vec![None; live_bars];
+        if self.alignment["kind"] == "version" {
+            for p in self.alignment["bar_pairs"].as_array().into_iter().flatten() {
+                let (a, b) = (p[0].as_i64().unwrap_or(-1), p[1].as_i64().unwrap_or(-1));
+                if a >= 0 && b >= 0 && (a as usize) < live_bars && pair[a as usize].is_none() {
+                    pair[a as usize] = Some(b as usize);
+                }
+            }
+        }
+        let starts = plan::bar_starts(self.reference_structure);
+        let mut studio_bar: std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, _>> = Default::default();
+        for a in &self.reference_plan.actions {
+            if let Some(b) = plan::bar_of(&starts, a.p.beat) {
+                studio_bar.entry(b).or_default().entry(plan::slot_in_bar(a.p.slot)).or_insert((a.verb, a.class));
+            }
+        }
+        let studio_label = starts
+            .iter()
+            .map(|&sb| {
+                self.reference_plan
+                    .sections
+                    .iter()
+                    .find(|s| sb >= s.start_beat && sb < s.end_beat)
+                    .map(|s| s.label_index)
+                    .unwrap_or(u32::MAX)
+            })
+            .collect();
+        plan::TransferPlan { pair, studio_bar, studio_label, studio_motifs: self.reference_plan.motifs.clone() }
+    }
 }
 
 pub struct GenOutput {
@@ -55,16 +101,23 @@ pub struct GenOutput {
 pub fn keys(inp: &GenInput) -> (String, String) {
     let ov = inp.override_id.map(|s| json!(s)).unwrap_or(Value::Null);
     let params = inp.params.to_json();
-    let plan_key = content_id(&json!({
+    let mut pk = json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "gen": GEN_VERSION, "params": params,
-    }))
-    .unwrap_or_default();
-    let level_key = content_id(&json!({
+    });
+    let mut lk = json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "physics": inp.physics_id, "rules": inp.rules.id(), "gen": GEN_VERSION, "params": params,
-    }))
-    .unwrap_or_default();
+    });
+    // A transfer changes the plan too, so both keys take it (SPEC-NOTES; 10 sec 7 names level_key).
+    if let Some(t) = inp.transfer {
+        for k in [&mut pk, &mut lk] {
+            k["alignment"] = json!(t.alignment_id);
+            k["reference_level"] = json!(t.reference_level_key);
+        }
+    }
+    let plan_key = content_id(&pk).unwrap_or_default();
+    let level_key = content_id(&lk).unwrap_or_default();
     (plan_key, level_key)
 }
 
@@ -77,6 +130,7 @@ pub fn min_flight(p: &PhysicsProfile) -> i64 {
 pub fn make_plan(inp: &GenInput, plan_key: &str) -> Plan {
     let song = Song::from_beats(inp.beats);
     let diff = difficulty(inp.params.difficulty);
+    let tp = inp.transfer.map(|t| t.resolve(plan::bar_starts(inp.structure).len()));
     plan::plan(&PlanInputs {
         song: &song,
         structure: inp.structure,
@@ -85,6 +139,7 @@ pub fn make_plan(inp: &GenInput, plan_key: &str) -> Plan {
         plan_key,
         min_flight: min_flight(inp.physics),
         air_jumps: inp.physics.air_jumps > 0,
+        transfer: tp.as_ref(),
     })
 }
 
@@ -151,6 +206,18 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
     }
     let (plan_key, level_key) = keys(inp);
     let plan = make_plan(inp, &plan_key);
+    if let Some((moved, aligned)) = plan.transferred {
+        let share = if aligned > 0 { moved * 1000 / aligned } else { 0 };
+        diags.push(Diag::info(
+            "GEN_TRANSFER_RATE",
+            format!(
+                "{moved} of {aligned} actions in aligned bars ({}.{}%) copy the studio level; {} actions in all.",
+                share / 10,
+                share % 10,
+                plan.actions.len()
+            ),
+        ));
+    }
     let p = inp.physics;
     let full = mpe_physics::full_hold_ticks(p);
     let height = grid_height(inp.rules);
@@ -351,6 +418,11 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         "zones": zones,
         "diagnostics": diags,
     });
+    let mut level = level;
+    if let Some(t) = inp.transfer {
+        level["inputs"]["alignment_id"] = json!(t.alignment_id);
+        level["inputs"]["reference_level_key"] = json!(t.reference_level_key);
+    }
     let report = ver.report(&level_key, st.acts.len());
     Outcome::ok(GenOutput { level, report, plan }, diags)
 }

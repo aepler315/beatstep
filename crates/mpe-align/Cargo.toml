@@ -15,3 +15,5 @@ serde_json.workspace = true
 mpe-songgen.workspace = true
 mpe-ingest.workspace = true
 mpe-structure.workspace = true
+mpe-gen.workspace = true
+mpe-physics.workspace = true

@@ -54,6 +54,7 @@ pub fn fixture_levels(
             rules: &rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         });
         out.push((d, r.value.map(|o| (o.level, o.report))));
     }

@@ -332,6 +332,7 @@ fn import_parsed(sh: &Share, pcm: &[f32], diags: &mut Diagnostics) -> Option<Imp
         rules: &sh.rules,
         params: &sh.params,
         check_softlocks: true,
+        transfer: None,
     });
     diags.extend(r.diags);
     finish(sh, r.value, map, matched, options, diags)
