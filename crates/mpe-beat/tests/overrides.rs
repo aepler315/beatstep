@@ -127,3 +127,27 @@ fn beat09_tempo_double_after_nudge_keeps_beats_strictly_increasing() {
     // Downbeats follow their beats: old 0 -> 0, old 1 -> 1, old 3 -> 5.
     assert_eq!(ints(&a["downbeats"]), [0, 1, 5]);
 }
+
+/// Thirty doublings of two beats 2^40 samples apart would ask for a billion beats; each doubling
+/// past `MAX_OVERRIDE_BEATS` is skipped with `OVR_LIMIT`, and the override still applies.
+#[test]
+fn beat09_tempo_double_stops_at_the_beat_budget() {
+    let mut f = fixture();
+    f["beats"] = json!([0, 1i64 << 40]);
+    f["beat_confidence"] = json!([1, 2]);
+    f["beat_intensity"] = json!([1, 2]);
+    f["downbeats"] = json!([0]);
+    let ops: Vec<Value> = (0..30).map(|_| json!({ "op": "tempo_double" })).collect();
+    let ovr = json!({ "schema": "mpe.override/1", "ops": ops });
+    let t = std::time::Instant::now();
+    let out = apply(&f, &ovr);
+    assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+    let skipped = out.diags.iter().filter(|d| d.code == "OVR_LIMIT").count();
+    let a = out.value.expect("not rejected");
+    let n = a["beats"].as_array().unwrap().len();
+    assert_eq!(n, (1 << 17) + 1, "17 doublings fit");
+    assert!(n <= mpe_beat::overrides::MAX_OVERRIDE_BEATS);
+    assert_eq!(skipped, 13);
+    let b = ints(&a["beats"]);
+    assert!(b.windows(2).all(|w| w[0] < w[1]));
+}
