@@ -148,6 +148,14 @@ fn too_long(inp: &GenInput) -> Option<Diag> {
     if width > MAX_WIDTH {
         return Some(Diag::error("GEN_TOO_LONG", format!("level would be {width} columns wide")));
     }
+    // Skinning and play refuse bigger grids (SPEC-NOTES 34h).
+    let cells = width as u64 * grid_height(inp.rules) as u64;
+    if cells > mpe_core::grid::MAX_LEVEL_CELLS {
+        return Some(Diag::error(
+            "GEN_TOO_LONG",
+            format!("level would have {cells} cells (limit {})", mpe_core::grid::MAX_LEVEL_CELLS),
+        ));
+    }
     None
 }
 

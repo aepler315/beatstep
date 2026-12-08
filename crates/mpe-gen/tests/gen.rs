@@ -515,6 +515,27 @@ fn gen_too_long_refused_before_building() {
         let o = try_gen(&b, &s, &q);
         assert!(o.value.is_some(), "{:?}", o.diags);
     }
+    // A fast runner and the widest tile band give the same song a grid of too many cells to
+    // skin or play, though it is narrower than the width cap.
+    let mut fast = p;
+    fast.run_speed *= 4;
+    let mut rules = TileRules::default_for(&fast.id());
+    rules.band_tiles = 256;
+    let params = GenParams::with(3, 0);
+    let pid = fast.id();
+    let o = mpe_gen::generate(&mpe_gen::GenInput {
+        beats: &b,
+        beats_id: "sha256:00",
+        structure: &s,
+        structure_id: "sha256:00",
+        override_id: None,
+        physics: &fast,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+    });
+    assert!(too_long(&o) && o.diags.iter().any(|d| d.message.contains("cells")), "{:?}", o.diags);
 }
 
 /// A structure from a longer analysis: the second section starts past the last beat. The plan
