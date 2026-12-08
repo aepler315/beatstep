@@ -16,7 +16,7 @@ const state = {
   tileset: null, // package bytes
   view: null,
   renderer: null,
-  song: null, // { name, beats, structure, rate, channels, frames, pcm }
+  song: null, // { name, beats, structure, rate, channels, frames, pcm, source: the decoded PCM before any share's warp }
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
   difficulty: 3, // of the current level
@@ -183,6 +183,7 @@ $('sharefile').addEventListener('change', async (e) => {
 });
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
+  warpAudio(state.song, { kind: 'identity' }); // play anyway: identity map (13 sec 6.2)
   useShared(state.shared);
   state.shared = null;
   $('sharedplay').hidden = true;

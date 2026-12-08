@@ -104,6 +104,8 @@ jobs:
           path: det-wasm32-node.txt
       - name: RT-03 chunk seams (web/src/chunks.js)
         run: node tools/web/rt03-chunks.test.mjs
+      - name: Share time maps warp from the decoded audio (web/src/timemap.js)
+        run: node tools/web/timemap.test.mjs
       - name: Browser shell build and end-to-end smoke test in Node
         run: |
           ./tools/web/build.sh
