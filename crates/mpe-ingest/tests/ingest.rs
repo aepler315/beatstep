@@ -99,8 +99,8 @@ fn ing06_length_limits() {
 
 #[test]
 fn ing06_long_file_warns_end_to_end() {
-    // 20 min 1 s of silence at 1 kHz keeps the buffer small (1.2 M samples).
-    let rate = 1_000u32;
+    // 20 min 1 s of silence at the lowest accepted rate keeps the buffer small (4.8 M samples).
+    let rate = mpe_ingest::MIN_SOURCE_RATE;
     let pcm = vec![0.0f32; (rate as usize) * (LONG_FILE_SECONDS as usize + 1)];
     let out = mpe_ingest::ingest_pcm(b"long", rate, 1, pcm);
     let c = codes(&out.diags);
@@ -143,4 +143,21 @@ fn ing07_whole_files_are_not_partial() {
         let out = ingest_bytes(&corpus(file), Some(ext));
         assert!(out.diags.is_empty(), "{file}: {:?}", codes(&out.diags));
     }
+}
+
+#[test]
+fn ing08_regression_absurd_sample_rates_are_refused_quickly() {
+    // A fuzzed M4A claimed 15 510 596 Hz and took 33 s and a gigabyte-sized kernel.
+    for rate in [1u32, 3_999, 384_001, 15_510_596] {
+        let t = std::time::Instant::now();
+        let out = mpe_ingest::ingest_pcm(b"odd", rate, 1, vec![0.1f32; 1000]);
+        assert!(out.value.is_none(), "{rate} Hz refused");
+        assert!(codes(&out.diags).contains(&"ING_UNSUPPORTED".to_string()));
+        assert!(t.elapsed().as_secs() < 1);
+    }
+    // The slowest accepted rate: an awkward one at the top of the range.
+    let t = std::time::Instant::now();
+    let out = mpe_ingest::ingest_pcm(b"odd", 383_999, 1, vec![0.1f32; 383_999]);
+    assert!(out.value.is_some());
+    assert!(t.elapsed().as_secs() < 10, "383 999 Hz took {:?}", t.elapsed());
 }
