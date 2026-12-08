@@ -532,7 +532,7 @@ fn check_ratio_transfer(ratio: &str, studio_bpm: i64, live_bars: usize, want: fn
     );
 }
 
-/// GEN-10 at the 1:2 and 2:1 beat ratios (08 sec 4.1, 10 sec 7; SPEC-NOTES 96). At 1:2 the
+/// GEN-10 at the 1:2 and 2:1 beat ratios (08 sec 4.1, 10 sec 7; SPEC-NOTES 95b). At 1:2 the
 /// studio was tracked at twice the live rate, so a live bar is aligned to two studio bars: live
 /// beat `k` is studio beat `2k` of the pair, and the second half of the live bar reads the second
 /// studio bar. At 2:1 a live bar is half a studio bar: live beat `k` is studio beat `k / 2` of

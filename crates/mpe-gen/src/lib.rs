@@ -63,7 +63,7 @@ pub struct Transfer<'a> {
 impl Transfer<'_> {
     /// Resolves the alignment and the studio plan to bars. Every studio bar a live bar is paired
     /// with is kept: at the 1:2 beat ratio a live bar spans two studio bars, at 2:1 half of one
-    /// (08 sec 4.1; SPEC-NOTES 96).
+    /// (08 sec 4.1; SPEC-NOTES 95b).
     pub fn resolve(&self, live_bars: usize) -> plan::TransferPlan {
         let starts = plan::bar_starts(self.reference_structure);
         let meters: Vec<usize> = self.reference_structure["bars"]

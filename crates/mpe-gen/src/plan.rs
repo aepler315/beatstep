@@ -393,7 +393,7 @@ impl TransferPlan {
     /// The studio bar and slot in the bar at the same point of the music as `slot` in live bar
     /// `live_bar` (`live_meter` beats). In a whole studio bar that is the same slot (SPEC-NOTES
     /// 93); across a span the position scales by its beat count over the live bar's, and a point
-    /// between two studio grid points has none (SPEC-NOTES 96).
+    /// between two studio grid points has none (SPEC-NOTES 95b).
     pub fn studio_slot(&self, live_bar: usize, live_meter: usize, slot: u32) -> Option<(usize, u32)> {
         let sb = (*self.pair.get(live_bar)?)?;
         let s = slot_in_bar(slot) as usize;
