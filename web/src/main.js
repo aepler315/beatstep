@@ -9,6 +9,7 @@ import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
 import { alignSong, MAX_PAD_SECONDS } from './chunks.js';
+import { Epochs } from './epochs.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -26,6 +27,9 @@ const state = {
   game: null,
   stopSession: null, // ends the running play session (loop, controls, audio)
 };
+
+// replies that come back after the song, its analysis or the share changed are dropped
+const epochs = new Epochs();
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let nextId = 1;
@@ -86,10 +90,12 @@ $('file').addEventListener('change', async (e) => {
   $('share').disabled = true;
   $('sharedplay').hidden = true;
   state.shared = null;
+  epochs.songPicked();
   try {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
+    epochs.analysisChanged();
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
@@ -104,7 +110,11 @@ async function generate() {
   if (!state.song) return;
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
+  const current = epochs.generation();
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
+  // built from beats that are no longer the song's (a share's analysis was installed, or a new
+  // song analysed, while it was out): its terrain would not match the beats and audio played
+  if (!current()) return;
   const out = JSON.parse(r.out);
   if (!out.level) {
     status(`No level: ${JSON.stringify(out.diagnostics)}`);
@@ -157,6 +167,7 @@ $('share').addEventListener('click', async () => {
 // False, with nothing changed, when the offset needs more padding than the budget.
 function useShared(out, offsetSamples) {
   if (!alignSong(state.song, offsetSamples, SR, endSession)) return false;
+  epochs.analysisChanged();
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
   state.song.structure = JSON.stringify(out.structure);
@@ -175,8 +186,11 @@ $('sharefile').addEventListener('change', async (e) => {
     return;
   }
   try {
+    const current = epochs.shareOpened();
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'share_import', bytes }, [bytes]);
+    // a newer song or share was picked while this one opened
+    if (!current()) return;
     const out = JSON.parse(r.out);
     const warn = (out.diagnostics || []).filter((d) => d.level !== 'info');
     if (!out.level) {
@@ -207,6 +221,7 @@ $('sharefile').addEventListener('change', async (e) => {
 });
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
+  epochs.shareOpened();
   useShared(state.shared, 0);
   state.shared = null;
   $('sharedplay').hidden = true;

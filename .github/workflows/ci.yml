@@ -108,6 +108,8 @@ jobs:
         run: node tools/web/shell-units.test.mjs
       - name: Share audio alignment (web/src/chunks.js)
         run: node tools/web/share-align.test.mjs
+      - name: Stale worker replies are dropped (web/src/epochs.js)
+        run: node tools/web/epochs.test.mjs
       - name: Service worker cache name follows the shell (web/sw.js)
         run: node tools/web/sw-cache.test.mjs
       - name: Browser shell build and end-to-end smoke test in Node
