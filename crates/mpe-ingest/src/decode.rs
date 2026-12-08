@@ -171,7 +171,7 @@ pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<Decoded, DecodeFai
 
     let mut pcm = SourcePcm { rate, channels, data };
     if container == "mp4" {
-        if let Some((delay, total)) = mp4_gapless(bytes) {
+        if let Some((delay, total)) = mp4_gapless(bytes, track_id) {
             gapless = true;
             let d = (delay as usize).min(pcm.frames());
             pcm.data.drain(..d * channels);
@@ -223,7 +223,9 @@ fn boxes(b: &[u8]) -> Vec<([u8; 4], &[u8])> {
             },
             s => (8, s),
         };
-        if size < hdr || at as u64 + size > b.len() as u64 {
+        // `at + 8 <= b.len()`, so the subtraction is safe; never form `at + size`, which a
+        // damaged 64-bit size near u64::MAX would overflow.
+        if size < hdr || size > (b.len() - at) as u64 {
             break;
         }
         out.push((ty, &b[at + hdr as usize..at + size as usize]));
@@ -249,8 +251,9 @@ fn find_path<'a>(b: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     None
 }
 
-/// `(encoder delay, original length)` from `iTunSMPB`, else `(edit list media_time, None)`.
-pub fn mp4_gapless(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
+/// `(encoder delay, original length)` from `iTunSMPB`, else from the edit list of the `trak`
+/// whose `tkhd` track id is `track_id` (the audio track being decoded).
+pub fn mp4_gapless(bytes: &[u8], track_id: u32) -> Option<(u64, Option<u64>)> {
     if let Some(v) = itunsmpb(bytes) {
         return Some(v);
     }
@@ -259,7 +262,7 @@ pub fn mp4_gapless(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
     let moov = find_path(bytes, &[b"moov"])?;
     let movie_ts = find_path(moov, &[b"mvhd"]).and_then(timescale)?;
     for (ty, trak) in boxes(moov) {
-        if &ty != b"trak" {
+        if &ty != b"trak" || find_path(trak, &[b"tkhd"]).and_then(tkhd_track_id) != Some(track_id) {
             continue;
         }
         let Some(elst) = find_path(trak, &[b"edts", b"elst"]) else { continue };
@@ -287,6 +290,14 @@ pub fn mp4_gapless(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
         }
     }
     None
+}
+
+/// Track id of a `tkhd` full box payload (after version, flags and the two timestamps).
+fn tkhd_track_id(b: &[u8]) -> Option<u32> {
+    match *b.first()? {
+        1 => be32(b, 20),
+        _ => be32(b, 12),
+    }
 }
 
 /// Timescale field of an `mvhd` or `mdhd` full box payload.
@@ -317,4 +328,66 @@ fn itunsmpb(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(ty: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = ((8 + payload.len()) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(ty);
+        v.extend_from_slice(payload);
+        v
+    }
+
+    /// Version-0 full box payload with `field` at byte 12 (timescale or track id), padded.
+    fn full_v0(field: u32) -> Vec<u8> {
+        let mut v = vec![0u8; 12];
+        v.extend_from_slice(&field.to_be_bytes());
+        v.extend_from_slice(&[0u8; 8]);
+        v
+    }
+
+    fn trak(id: u32, media_ts: u32, seg: u32, media_time: i32) -> Vec<u8> {
+        let mut elst = vec![0u8; 4];
+        elst.extend_from_slice(&1u32.to_be_bytes());
+        elst.extend_from_slice(&seg.to_be_bytes());
+        elst.extend_from_slice(&media_time.to_be_bytes());
+        elst.extend_from_slice(&[0, 1, 0, 0]);
+        let mut body = bx(b"tkhd", &full_v0(id));
+        body.extend(bx(b"mdia", &bx(b"mdhd", &full_v0(media_ts))));
+        body.extend(bx(b"edts", &bx(b"elst", &elst)));
+        bx(b"trak", &body)
+    }
+
+    fn movie(traks: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = bx(b"mvhd", &full_v0(1000));
+        for t in traks {
+            body.extend_from_slice(t);
+        }
+        bx(b"moov", &body)
+    }
+
+    #[test]
+    fn gapless_edit_list_comes_from_the_audio_track() {
+        // Video (id 1, 90 kHz) before audio (id 2, 44.1 kHz); one second of movie time.
+        let audio = trak(2, 44_100, 1000, 2112);
+        let m = movie(&[trak(1, 90_000, 1000, 0), audio.clone()]);
+        assert_eq!(mp4_gapless(&m, 2), Some((2112, Some(44_100))));
+        let m = movie(&[trak(1, 90_000, 1000, 3000), audio]);
+        assert_eq!(mp4_gapless(&m, 2), Some((2112, Some(44_100))));
+        assert_eq!(mp4_gapless(&m, 7), None, "no such track");
+    }
+
+    #[test]
+    fn huge_extended_box_size_does_not_overflow() {
+        // An 8-byte `free` box, then an extended-size box claiming u64::MAX bytes.
+        let mut b = bx(b"free", &[]);
+        b.extend_from_slice(&1u32.to_be_bytes());
+        b.extend_from_slice(b"junk");
+        b.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(boxes(&b).len(), 1);
+        assert_eq!(mp4_gapless(&b, 1), None);
+    }
 }

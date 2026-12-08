@@ -4,6 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
+import { stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -22,6 +23,7 @@ const state = {
   difficulty: 3, // of the current level
   shared: null, // an imported share that did not match this file
   game: null,
+  stopSession: null, // ends the running play session (loop, controls, audio)
 };
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -230,7 +232,6 @@ function beatAt(beats, songUs) {
 async function play() {
   const { song, level } = state;
   if (!song || !level) return;
-  if (state.game) state.game.free();
   let ctx;
   try {
     ctx = new AudioContext({ sampleRate: song.rate, latencyHint: 'interactive' });
@@ -238,6 +239,10 @@ async function play() {
     ctx = new AudioContext({ latencyHint: 'interactive' });
   }
   await ctx.resume();
+  // End the previous session before freeing its Game, so its loop, controls and audio stop.
+  if (state.stopSession) state.stopSession('');
+  if (state.game) state.game.free();
+  state.game = null;
   const assists = {
     speed_permille: Number($('speed').value),
     beat_cue: $('cue').checked,
@@ -268,17 +273,27 @@ async function play() {
     { oneButton: $('onebutton').checked },
   );
   controls.attach($('screen'));
+  // One-button mode holds right from the first tick (13 sec 9), before any input event.
+  const held = controls.held();
+  if (held) game.input(s0, held);
   let fadeUntil = 0;
   let deathAt = 0;
   let running = true;
 
   const stop = (why) => {
-    running = false;
-    controls.detach();
-    player.stop();
-    ctx.close();
-    status(why);
+    if (running) {
+      running = false;
+      controls.detach();
+      player.stop();
+      ctx.close();
+      document.onvisibilitychange = null;
+      $('resume').onclick = null;
+      $('stop').onclick = null;
+      $('resume').disabled = true;
+    }
+    if (why) status(why);
   };
+  state.stopSession = stop;
 
   document.onvisibilitychange = () => {
     if (document.hidden && game.playing()) {
@@ -303,16 +318,16 @@ async function play() {
     controls.pollGamepads();
     const now = ctxUsAt(ctx, performance.now());
     if (game.playing()) {
-      const r = game.frame(now);
-      if (r[1]) {
-        // Behind by more than 60 ticks (13 sec 3.2): pause, catch up, resume in step.
-        const s = game.pause(now);
-        player.stop();
-        game.catch_up();
-        const at = ctx.currentTime + 0.05;
-        game.start(at * 1e6, s);
-        player.start(s, at, assists.speed_permille);
-      }
+      // Behind by more than 60 ticks (13 sec 3.2): pause, catch up, resume in step. A death
+      // or the goal reached while catching up comes back in `r` and is handled below.
+      const r = stepFrame(game, now, {
+        stop: () => player.stop(),
+        resume: (s) => {
+          const at = ctx.currentTime + 0.05;
+          game.start(at * 1e6, s);
+          player.start(s, at, assists.speed_permille);
+        },
+      });
       if (r[2]) {
         // Death (13 sec 4): fade 300 ms, then count in from a bar before the checkpoint.
         player.fadeOut(0.3);

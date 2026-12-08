@@ -1,6 +1,6 @@
 // Offline app shell (13 sec 8): caches the shell, the engine and the default tileset. Nothing
 // else goes over the network unless the player asks for it.
-const CACHE = 'beatstep-shell-v1';
+const CACHE = 'beatstep-shell-v2';
 const SHELL = [
   './',
   'index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   'src/audio.js',
   'src/chunks.js',
   'src/input.js',
+  'src/frame.js',
   'src/render.js',
   'src/calib.js',
   'src/worker.js',

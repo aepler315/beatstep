@@ -7,6 +7,9 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import init, { Track, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
+import { stepFrame } from '../../web/src/frame.js';
+import { Controls, RIGHT } from '../../web/src/input.js';
+import { cacheKey } from '../../web/src/tilesets.js';
 
 const songPath = process.argv[2] || 'corpus/gen/det_kit_48k.wav';
 await init({ module_or_path: readFileSync('web/pkg/mpe_wasm_bg.wasm') });
@@ -26,6 +29,12 @@ const tampered = ts.slice();
 tampered[tampered.length - 30] ^= 0xff;
 const tc = JSON.parse(tileset_check(tampered, JSON.parse(tileset_check(ts, '')).package_sha256));
 assert.equal(tc.ok, false, 'a tampered package with an index hash is not used (TS-10)');
+// The cache is read with an index hash (with or without its prefix) and written with the
+// package_sha256 that tileset_check returns: both give the same key.
+const pkgSha = JSON.parse(tileset_check(ts, '')).package_sha256;
+assert.ok(pkgSha.startsWith('sha256:'));
+assert.equal(cacheKey(pkgSha.slice('sha256:'.length)), cacheKey(pkgSha));
+assert.equal(cacheKey(pkgSha), pkgSha);
 
 const structure = track.structure_json();
 const out = JSON.parse(generate_level(beats, structure, ts, 2, 0));
@@ -38,25 +47,23 @@ const info = JSON.parse(view.info());
 assert.ok(info.atlases.length > 0 && view.atlas_rgba(0).length === info.atlases[0][0] * info.atlases[0][1] * 4);
 console.log(`level: ${out.level.actions.length} actions, verified; skin ${skin.skin.width}x${skin.skin.height}, tileset ${info.name}`);
 
-// Play: the same calls main.js makes, with a 60 Hz display and the audio clock at 0.
+// Play: the same calls main.js makes, with a 60 Hz display and the audio clock at 0, in
+// one-button mode (right held from the first tick, 13 sec 9).
 const game = new Game(JSON.stringify(out.level), beats, JSON.stringify(out.physics), JSON.stringify({ auto_jump: true }), 20_000);
 const endUs = Math.floor((track.frames() * 1e6) / track.rate());
 const loopOk = game.set_loop(Math.max(0, endUs - 8_000_000), endUs);
 let ctxUs = 0;
 game.start(ctxUs + 150_000, game.start_song_us());
-game.input(game.heard_us(ctxUs), 2);
+const held = new Controls(() => {}, { oneButton: true }).held();
+assert.equal(held, RIGHT, 'one-button mode holds right before any input');
+game.input(game.start_song_us(), held);
 let frames = 0;
 let deaths = 0;
 let planned = usToFrame(game.start_song_us(), track.rate());
 while (!game.done() && frames < 60 * 900) {
   ctxUs = Math.round((frames * 1e6) / 60);
   if (game.playing()) {
-    const r = game.frame(ctxUs);
-    if (r[1]) {
-      const s = game.pause(ctxUs);
-      game.catch_up();
-      game.start(ctxUs + 50_000, s);
-    }
+    const r = stepFrame(game, ctxUs, { stop() {}, resume: (s) => game.start(ctxUs + 50_000, s) });
     if (r[2]) {
       deaths++;
       game.pause(ctxUs);
@@ -79,6 +86,44 @@ assert.equal(rep.cleared, true);
 assert.equal(deaths, 0);
 assert.equal(rep.assist, true);
 assert.ok(JSON.parse(game.replay()).events.length >= 1);
+assert.equal(JSON.parse(game.replay()).late_events, undefined, 'the held state is not a late event');
+
+// A stall long enough for a resync, with right held and no jumps: the player dies while the
+// simulation catches up. The death goes through the fade and respawn (13 sec 3.2, 4) instead
+// of the timeline restarting while the session waits for a respawn forever.
+{
+  const stallUs = 150_000 + 20_000_000;
+  let found = null;
+  for (let d = 2; d <= 5 && !found; d++) {
+    const lv = JSON.parse(generate_level(beats, structure, ts, d, 0));
+    if (!lv.level) continue;
+    const g = new Game(JSON.stringify(lv.level), beats, JSON.stringify(lv.physics), '{}', 20_000);
+    g.start(150_000, g.start_song_us());
+    g.input(g.start_song_us(), RIGHT);
+    let resumed = 0;
+    const r = stepFrame(g, stallUs, { stop() {}, resume: (s) => (resumed++, g.start(stallUs + 50_000, s)) });
+    if (r[2]) found = { d, g, r, resumed };
+    else g.free();
+  }
+  assert.ok(found, 'some difficulty kills a player who never jumps');
+  const { d, g, r, resumed } = found;
+  assert.ok(r[0] > 60, 'the death came in the catch-up, past the frame step limit');
+  assert.equal(resumed, 0, 'the audio is not resumed after a death in the catch-up');
+  assert.ok(!g.playing() && g.waiting_for_respawn(), 'paused, waiting for the respawn');
+  // main.js: fade, then respawn from the count-in, then play on until the next death.
+  let now = stallUs;
+  g.pause(now);
+  g.respawn(now + 300_000);
+  assert.ok(g.playing() && !g.waiting_for_respawn(), 'respawned');
+  let steps = 0;
+  for (let i = 0; i < 60 * 60 && !g.waiting_for_respawn(); i++) {
+    now += 16_667;
+    steps += stepFrame(g, now, { stop() {}, resume: (s) => g.start(now + 50_000, s) })[0];
+  }
+  assert.ok(steps > 0, 'the simulation runs again after the respawn');
+  assert.equal(g.body()[8], 2, 'and reaches the next death');
+  console.log(`stall at d${d}: died after ${r[0]} catch-up steps, respawned, ran ${steps} steps to the next death`);
+}
 // level share (13 sec 6): export from this track, import against the same file
 const share = track.share_export(JSON.stringify(out.level), ts, '', 2, 0, 'smoke');
 assert.ok(share.length > 100 && share[0] === 0x1f && share[1] === 0x8b, 'gzip share');

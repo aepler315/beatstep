@@ -78,7 +78,8 @@ pub enum Anchor {
 pub struct Tile {
     pub key: String,
     pub role: Role,
-    pub atlas: usize,
+    /// Index into `atlases` as written; it may name no atlas (warned at load).
+    pub atlas: u64,
     /// `[x, y, w, h]` in atlas pixels, clipped to the atlas.
     pub frames: Vec<[u32; 4]>,
     pub anim: Anim,
@@ -556,9 +557,10 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
             c.warn("TS_FIELD", format!("{path}.role"), format!("tile {key:?} has no valid role; ignored"));
             continue;
         };
-        let atlas = c.int(to, "atlas", &format!("{path}."), 0, i64::MAX).unwrap_or(0) as usize;
-        let img = atlases.get(atlas).and_then(|a| a.as_ref());
-        if atlas >= atlases.len() {
+        // Checked as the full integer: narrowing first would wrap 2^32 to atlas 0 on wasm32 only.
+        let atlas = c.int(to, "atlas", &format!("{path}."), 0, i64::MAX).unwrap_or(0) as u64;
+        let img = usize::try_from(atlas).ok().and_then(|i| atlases.get(i)).and_then(|a| a.as_ref());
+        if atlas >= atlases.len() as u64 {
             c.warn(
                 "TS_FIELD",
                 format!("{path}.atlas"),
