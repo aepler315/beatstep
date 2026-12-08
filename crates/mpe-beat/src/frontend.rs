@@ -275,9 +275,15 @@ pub fn percentile(x: &[f32], q: f64) -> f32 {
     v[idx]
 }
 
-/// `O(n) = max(0, SF(n) − mean(SF[n−21..n+21])) / P99(SF)`; all zero when P99 is 0.
+/// `O(n) = max(0, SF(n) − mean(SF[n−21..n+21])) / P99(SF)`. When fewer than 1% of frames
+/// carry flux (a short beat in long silence) P99 is 0, so the scale falls back to the P99 of
+/// the positive frames; only an envelope with no flux at all stays zero (SPEC-NOTES 24h).
 pub fn normalize_onset(sf: &[f32]) -> Vec<f32> {
-    let p99 = percentile(sf, 0.99);
+    let mut p99 = percentile(sf, 0.99);
+    if p99 <= 0.0 {
+        let pos: Vec<f32> = sf.iter().copied().filter(|&v| v > 0.0).collect();
+        p99 = percentile(&pos, 0.99);
+    }
     if p99 <= 0.0 {
         return vec![0.0; sf.len()];
     }
@@ -304,5 +310,40 @@ pub fn parabolic(o: &[f32], m: usize) -> f64 {
         0.0
     } else {
         (0.5 * (a - c) / den).clamp(-0.5, 0.5)
+    }
+}
+
+#[cfg(test)]
+mod sparse_tests {
+    use super::*;
+
+    #[test]
+    fn flux_in_under_one_percent_of_frames_keeps_its_onsets() {
+        let mut sf = vec![0.0f32; 20_000];
+        for k in 0..20 {
+            sf[100 + 50 * k] = 3.0;
+        }
+        assert_eq!(percentile(&sf, 0.99), 0.0);
+        let o = normalize_onset(&sf);
+        assert_eq!(o.iter().filter(|&&v| v > 0.0).count(), 20);
+        assert!(o.iter().all(|v| v.is_finite()));
+        assert!(normalize_onset(&[0.0; 500]).iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn clicks_before_a_long_silence_still_reach_the_onset_envelope() {
+        // Twenty clicks half a second apart, then silence to 150 s: fewer than 1 % of frames
+        // carry flux, which used to zero the whole envelope.
+        let sr = SR as usize;
+        let mut x = vec![0.0f32; sr * 150];
+        for k in 0..20 {
+            let at = sr / 2 + k * sr / 2;
+            for j in 0..64 {
+                x[at + j] = if j % 2 == 0 { 0.8 } else { -0.8 };
+            }
+        }
+        let f = analyze(&x);
+        assert!(f.onset.iter().filter(|&&v| v > 0.0).count() * 100 < f.onset.len());
+        assert!(f.onset.iter().filter(|&&v| v > 0.0).count() >= 20);
     }
 }
