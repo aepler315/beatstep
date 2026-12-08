@@ -2,7 +2,7 @@
 
 | Milestone | State | Acceptance tests passing | Not yet |
 |---|---|---|---|
-| M1 ingest, beats, tempo, meter | built | ING-01 (every format, native and wasm identical), ING-02..08 (ING-08: 1 CPU hour, no panic, hang or memory blow-up), BEAT-01, 02, 03, 05, 06, 07, 09 (the free-play level part of BEAT-09 comes with M3) | BEAT-04: the 70 BPM kit track with eighth-note hats reads as 140. BEAT-08: 7/8 click downbeats F 0.56 (meter right on every track). Also 4 of 37 tracks read 4/4 as 2/4, and const_128's downbeats land on beat 2 or 4. BEAT-10..13 need the real-music corpus and the neural tier |
+| M1 ingest, beats, tempo, meter | built | ING-01 (every format, native and wasm identical), ING-02..08 (ING-08: 1 CPU hour after one hang fix, 145 412 cases, no panic, hang or memory blow-up), BEAT-01, 02, 03, 05, 06, 07, 09 (the free-play level part of BEAT-09 comes with M3) | BEAT-04: the 70 BPM kit track with eighth-note hats reads as 140. BEAT-08: 7/8 click downbeats F 0.56 (meter right on every track). Also 4 of 37 tracks read 4/4 as 2/4, and const_128's downbeats land on beat 2 or 4. BEAT-10..13 need the real-music corpus and the neural tier |
 | M2 physics, jump tables, reachability | built | PHY-01..10 (PHY-10: 1000/1000 traces identical to the Python reference); 32.9 M ticks/s native, 15.8 M in wasm (targets 20 and 5) | miri runs in CI on PHY-01, 03, 08 (clean locally); the full suite is too slow under miri |
 | M0 core, schemas, determinism harness | built | CORE-01..06, DET-01..03, DET-06 (core part), DET-07, DET-08 static guards | DET-04 full corpus (needs audio, M1+), real-browser runs (M5), miri on PHY/GEN/SCO (with those crates) |
 
