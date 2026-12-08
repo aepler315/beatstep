@@ -161,3 +161,56 @@ fn ing08_regression_absurd_sample_rates_are_refused_quickly() {
     assert!(out.value.is_some());
     assert!(t.elapsed().as_secs() < 10, "383 999 Hz took {:?}", t.elapsed());
 }
+
+/// The same Ogg file with every page moved to another logical stream serial (CRCs redone),
+/// so two copies can be chained.
+fn ogg_with_serial(b: &[u8], serial: u32) -> Vec<u8> {
+    fn crc(page: &[u8]) -> u32 {
+        let mut c = 0u32;
+        for &x in page {
+            c ^= (x as u32) << 24;
+            for _ in 0..8 {
+                c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 };
+            }
+        }
+        c
+    }
+    let mut out = b.to_vec();
+    let mut at = 0;
+    while at + 27 <= out.len() && &out[at..at + 4] == b"OggS" {
+        let segs = out[at + 26] as usize;
+        let body: usize = out[at + 27..at + 27 + segs].iter().map(|&s| s as usize).sum();
+        let end = at + 27 + segs + body;
+        out[at + 14..at + 18].copy_from_slice(&serial.to_le_bytes());
+        out[at + 22..at + 26].fill(0);
+        let c = crc(&out[at..end]);
+        out[at + 22..at + 26].copy_from_slice(&c.to_le_bytes());
+        at = end;
+    }
+    assert_eq!(at, out.len(), "walked every page");
+    out
+}
+
+#[test]
+fn ing07_chained_ogg_streams_are_all_decoded() {
+    let one = corpus("det_click_44k.ogg");
+    let single = ingest_bytes(&one, Some("ogg")).value.unwrap().canonical.pcm.len();
+    let mut chained = ogg_with_serial(&one, 0x1111_1111);
+    chained.extend(ogg_with_serial(&one, 0x2222_2222));
+    let out = ingest_bytes(&chained, Some("ogg"));
+    assert!(out.diags.is_empty(), "{:?}", codes(&out.diags));
+    let got = out.value.unwrap().canonical.pcm.len();
+    assert!(got.abs_diff(2 * single) < 64, "{got} vs twice {single}");
+}
+
+#[test]
+fn ing07_chained_ogg_with_another_rate_keeps_the_first_part_as_partial() {
+    let first = corpus("det_click_44k.ogg");
+    let single = ingest_bytes(&first, Some("ogg")).value.unwrap().canonical.pcm.len();
+    let mut chained = ogg_with_serial(&first, 0x1111_1111);
+    chained.extend(ogg_with_serial(&corpus("det_kit_48k.ogg"), 0x2222_2222));
+    let out = ingest_bytes(&chained, Some("ogg"));
+    assert!(codes(&out.diags).contains(&"ING_PARTIAL_DECODE".to_string()), "{:?}", codes(&out.diags));
+    let got = out.value.unwrap().canonical.pcm.len();
+    assert!(got.abs_diff(single) < 64, "{got} vs {single}");
+}
