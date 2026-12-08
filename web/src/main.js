@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, applyInput, beatAt, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -69,6 +69,10 @@ const settings = {
 // Generation and tileset changes wait for boot: until it ends there is no renderer, and the
 // default tileset it installs would replace one picked meanwhile (SPEC-NOTES 57h).
 let ready = null;
+// The tileset import checks and the tap test call the engine directly, so they wait too.
+const acceptTileset = afterBoot(() => ready, accept);
+const fetchTilesetAfterBoot = afterBoot(() => ready, fetchTileset);
+const tapTest = afterBoot(() => ready, runTapTest);
 
 async function boot() {
   await init();
@@ -328,14 +332,14 @@ $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   try {
-    await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+    await useTileset(await acceptTileset(new Uint8Array(await f.arrayBuffer())));
   } catch (err) {
     status(`Could not read the tileset: ${err.message || err}`);
   }
 });
 $('tsfetch').addEventListener('click', async () => {
   try {
-    await useTileset(await fetchTileset($('tsurl').value.trim()));
+    await useTileset(await fetchTilesetAfterBoot($('tsurl').value.trim()));
   } catch (err) {
     status(`Could not fetch the tileset: ${err.message || err}`);
   }
@@ -345,7 +349,7 @@ $('taptest').addEventListener('click', async () => {
   const ctx = new AudioContext({ latencyHint: 'interactive' });
   await ctx.resume();
   status('Tap along with the 16 clicks (any key or the screen).');
-  const r = await runTapTest(ctx, (n) => status(`Tap along… ${n}`));
+  const r = await tapTest(ctx, (n) => status(`Tap along… ${n}`));
   ctx.close();
   if (r.try_again) status(`Those taps were too uneven (${r.used} usable). Try again.`);
   else {
