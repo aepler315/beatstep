@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { applyInput, beatAt, stepFrame } from './frame.js';
+import { StoredNumber, applyInput, beatAt, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -58,12 +58,16 @@ function endSession() {
   if (state.stopSession) state.stopSession('');
 }
 
+// The audio offset outlives the visit only where the browser allows storage (SPEC-NOTES 57i).
+const offset = new StoredNumber('mpe.audio_offset_us', () => localStorage, () =>
+  status('This browser is not saving settings here, so the audio offset lasts until you close the page.'),
+);
 const settings = {
   get offsetUs() {
-    return Number(localStorage.getItem('mpe.audio_offset_us') || 0);
+    return offset.value;
   },
   set offsetUs(v) {
-    localStorage.setItem('mpe.audio_offset_us', String(v));
+    offset.value = v;
   },
 };
 
