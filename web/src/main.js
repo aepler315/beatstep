@@ -157,7 +157,11 @@ async function play() {
     auto_jump: $('autojump').checked,
     wide_windows: $('wide').checked,
   };
-  const heardOffset = outputLatencyUs(ctx) + settings.offsetUs;
+  // One latency for the whole session: the Game subtracts it from every context time, and
+  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree.
+  const latencyUs = outputLatencyUs(ctx);
+  const ctxNow = (perfMs) => ctxUsAt(ctx, perfMs, latencyUs);
+  const heardOffset = latencyUs + settings.offsetUs;
   const game = new Game(JSON.stringify(level.level), song.beats, JSON.stringify(level.physics), JSON.stringify(assists), heardOffset);
   state.game = game;
   const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, channel: (c, from, n) => song.pcm[c].subarray(from, from + n) };
@@ -174,7 +178,7 @@ async function play() {
   player.start(s0, startAt, assists.speed_permille);
 
   // A change made while paused (page hidden) acts where play resumes (frame.js).
-  const controls = new Controls((buttons, tMs) => applyInput(game, ctxUsAt(ctx, tMs), buttons), {
+  const controls = new Controls((buttons, tMs) => applyInput(game, ctxNow(tMs), buttons), {
     oneButton: $('onebutton').checked,
   });
   controls.attach($('screen'));
@@ -202,7 +206,7 @@ async function play() {
 
   document.onvisibilitychange = () => {
     if (document.hidden && game.playing()) {
-      game.pause(ctxUsAt(ctx, performance.now()));
+      game.pause(ctxNow(performance.now()));
       player.stop();
       status('Paused. Press Resume.');
       $('resume').disabled = false;
@@ -210,7 +214,7 @@ async function play() {
   };
   $('resume').onclick = () => {
     const at = ctx.currentTime + 0.1;
-    const s = game.pause(ctxUsAt(ctx, performance.now()));
+    const s = game.pause(ctxNow(performance.now()));
     game.start(at * 1e6, s);
     player.start(s, at, assists.speed_permille);
     $('resume').disabled = true;
@@ -221,7 +225,7 @@ async function play() {
   const tick = () => {
     if (!running) return;
     controls.pollGamepads();
-    const now = ctxUsAt(ctx, performance.now());
+    const now = ctxNow(performance.now());
     if (game.playing()) {
       // Behind by more than 60 ticks (13 sec 3.2): pause, catch up, resume in step. A death
       // or the goal reached while catching up comes back in `r` and is handled below.
@@ -285,12 +289,17 @@ async function useTileset(r) {
   state.view = new TilesetView(r.bytes);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
-  status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}.`);
+  status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);
   if (state.song) await generate();
 }
 $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
-  if (f) await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+  if (!f) return;
+  try {
+    await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+  } catch (err) {
+    status(`Could not read the tileset: ${err.message || err}`);
+  }
 });
 $('tsfetch').addEventListener('click', async () => {
   try {

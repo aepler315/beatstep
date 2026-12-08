@@ -9,7 +9,8 @@ import init, { Track, stand_in_structure, generate_level, TilesetView, Game, til
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
 import { applyInput, stepFrame } from '../../web/src/frame.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
-import { cacheKey } from '../../web/src/tilesets.js';
+import { accept, cacheKey } from '../../web/src/tilesets.js';
+import { gridCells } from '../../web/src/render.js';
 
 const songPath = process.argv[2] || 'corpus/gen/det_kit_48k.wav';
 await init({ module_or_path: readFileSync('web/pkg/mpe_wasm_bg.wasm') });
@@ -172,5 +173,48 @@ assert.equal(JSON.parse(game.replay()).late_events, undefined, 'the held state i
     assert.equal(b.beats, a.beats);
   }
   console.log(`worker: bad file reported (${bad.error}); the next files load`);
+}
+
+// A valid tileset is used even when it cannot be cached (no IndexedDB, over quota): accept
+// resolves with the checked package and a cache warning instead of rejecting (tilesets.js).
+{
+  assert.equal(typeof globalThis.indexedDB, 'undefined', 'Node has no IndexedDB');
+  const noDb = await accept(ts);
+  assert.equal(noDb.ok, true);
+  assert.equal(noDb.package_sha256, pkgSha);
+  assert.equal(noDb.bytes, ts);
+  assert.match(noDb.cache_warning, /not cached/);
+  // Over quota: the database opens, the write fails.
+  globalThis.indexedDB = {
+    open() {
+      const req = {};
+      const store = { put: () => ({}), get: () => ({}) };
+      req.result = {
+        transaction() {
+          const t = { objectStore: () => store };
+          setImmediate(() => ((t.error = new Error('QuotaExceededError')), t.onerror()));
+          return t;
+        },
+      };
+      setImmediate(() => req.onsuccess());
+      return req;
+    },
+  };
+  try {
+    const full = await accept(ts);
+    assert.equal(full.ok, true);
+    assert.match(full.cache_warning, /QuotaExceededError/);
+    const bad = await accept(tampered, pkgSha);
+    assert.equal(bad.ok, false, 'an invalid package is still not used');
+    assert.equal(bad.cache_warning, undefined);
+  } finally {
+    delete globalThis.indexedDB;
+  }
+  // Without a tileset the renderer decodes the generated level's grid itself (render.js).
+  const cells = gridCells(out.level.grid);
+  assert.ok(cells, 'the level grid decodes');
+  assert.equal(cells.length, out.level.grid.width * out.level.grid.height);
+  assert.ok(cells.includes(1), 'with solid ground');
+  console.log(`tileset kept without a cache (${noDb.cache_warning}); level grid decodes to ${cells.length} cells`);
 }
 console.log('shell smoke test passed');
