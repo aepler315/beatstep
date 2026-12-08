@@ -154,4 +154,18 @@ impl Runner {
     pub fn col(&self, t: i64) -> i64 {
         col(self.x(t))
     }
+
+    /// Ticks after `start_tick` until the runner moves at run speed. `X(t)` models ground
+    /// acceleration only, so the plan places no airborne action before this (SPEC-NOTES 34j).
+    /// `i64::MAX / 4` when it never gets there (no ground acceleration).
+    pub fn settle_ticks(&self) -> i64 {
+        let last = self.xs.len() as i64 - 1;
+        if self.vx >= self.speed {
+            return last;
+        }
+        if self.accel <= 0 {
+            return i64::MAX / 4;
+        }
+        last + (self.speed - self.vx + self.accel - 1) / self.accel
+    }
 }
