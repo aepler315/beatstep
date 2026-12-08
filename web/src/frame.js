@@ -1,5 +1,5 @@
-// One step of the game loop (13 sec 3) with the resync (13 sec 3.2), shared by the shell and
-// its Node smoke test so both run the same calls.
+// One step of the game loop (13 sec 3) with the resync (13 sec 3.2), and the input hand-off
+// (13 sec 3.1), shared by the shell and its Node smoke test so both run the same calls.
 
 /**
  * Steps `game` to context time `nowUs`. When the frame falls behind, pauses the timeline and the
@@ -19,4 +19,18 @@ export function stepFrame(game, nowUs, audio) {
   const c = game.catch_up();
   if (!c[2] && !c[5] && !game.done()) audio.resume(s);
   return c;
+}
+
+/**
+ * Hands a change of the held buttons, made at context time `ctxUs`, to the game (13 sec 3.1).
+ * While the timeline is paused (page hidden, death fade) `heard_us` stays at the paused
+ * position, so a change made then acts where play resumes instead of being lost.
+ * @param {{ input(songUs: number, buttons: number): boolean, heard_us(ctxUs: number): number, done(): boolean }} game
+ * @param {number} ctxUs context time in µs
+ * @param {number} buttons
+ * @returns {boolean} true when applied by rolling back
+ */
+export function applyInput(game, ctxUs, buttons) {
+  if (game.done()) return false;
+  return game.input(game.heard_us(ctxUs), buttons);
 }

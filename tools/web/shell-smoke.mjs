@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import init, { Track, stand_in_structure, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
-import { stepFrame } from '../../web/src/frame.js';
+import { applyInput, stepFrame } from '../../web/src/frame.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
 import { cacheKey } from '../../web/src/tilesets.js';
 
@@ -123,5 +123,54 @@ assert.equal(JSON.parse(game.replay()).late_events, undefined, 'the held state i
   assert.ok(steps > 0, 'the simulation runs again after the respawn');
   assert.equal(g.body()[8], 2, 'and reaches the next death');
   console.log(`stall at d${d}: died after ${r[0]} catch-up steps, respawned, ran ${steps} steps to the next death`);
+}
+
+// A button let go while the page is hidden (game paused) acts where play resumes, so right is
+// not left held in the simulation after Resume (13 sec 3.2, main.js).
+{
+  const g = new Game(JSON.stringify(out.level), beats, JSON.stringify(out.physics), JSON.stringify({ auto_jump: true }), 20_000);
+  let now = 0;
+  const audio = { stop() {}, resume: (s) => g.start(now + 50_000, s) };
+  g.start(150_000, g.start_song_us());
+  g.input(g.start_song_us(), RIGHT);
+  for (let i = 0; i < 120; i++) stepFrame(g, (now += 16_667), audio);
+  assert.ok(g.body()[2] > 0, 'running right');
+  g.pause(now); // hidden
+  const pausedTick = g.tick();
+  applyInput(g, now + 1_000_000, 0);
+  now += 3_000_000;
+  const s = g.pause(now); // Resume
+  g.start(now + 100_000, s);
+  for (let i = 0; i < 120; i++) stepFrame(g, (now += 16_667), audio);
+  const ev = JSON.parse(g.replay()).events;
+  assert.equal(ev.at(-1)[2], 0, 'the release made while paused reached the simulation');
+  assert.ok(ev.at(-1)[0] >= pausedTick, 'at the paused position');
+  assert.equal(g.body()[2], 0, 'and the player stopped');
+  g.free();
+  console.log(`release while paused: applied at tick ${ev.at(-1)[0]} (paused at ${pausedTick})`);
+}
+
+// The worker (worker.js): a file that does not decode, after one that did, is reported as an
+// error, and the next good file still loads (the old track is not freed twice).
+{
+  const posted = [];
+  globalThis.self = { postMessage: (m) => posted.push(m) };
+  await import('../../web/src/worker.js');
+  let id = 0;
+  const analyze = async (bytes) => {
+    await globalThis.self.onmessage({ data: { type: 'analyze', bytes: new Uint8Array(bytes).buffer, name: 'song', id: ++id } });
+    return posted.at(-1);
+  };
+  const wav = readFileSync(songPath);
+  const a = await analyze(wav);
+  assert.equal(a.ok, true, a.error);
+  const bad = await analyze(new TextEncoder().encode('this is not audio at all, not even close'));
+  assert.equal(bad.ok, false, 'an undecodable file is an error');
+  for (let i = 0; i < 2; i++) {
+    const b = await analyze(wav);
+    assert.equal(b.ok, true, `a good file loads after a bad one: ${b.error}`);
+    assert.equal(b.beats, a.beats);
+  }
+  console.log(`worker: bad file reported (${bad.error}); the next files load`);
 }
 console.log('shell smoke test passed');
