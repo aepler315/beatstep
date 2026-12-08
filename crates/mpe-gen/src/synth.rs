@@ -62,3 +62,67 @@ pub fn synth_structure(n: usize, labels: &str, phrases_per: usize, free: &[usize
     json!({"schema": "mpe.structure/1", "bars": bars, "phrases": phrases, "sections": sections,
         "id": format!("sha256:{:064x}", n as u64 * 31 + labels.len() as u64)})
 }
+
+/// A stand-in structure for a real song until structure analysis lands (M6, spec 06): bars
+/// from the beat artifact's downbeats, 4-bar phrases, 2-phrase sections labelled A B A B C B
+/// in turn, each with the mean beat intensity of its beats.
+pub fn structure_from_beats(b: &Value) -> Value {
+    let ints = |v: &Value| -> Vec<i64> {
+        v.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default()
+    };
+    let n = ints(&b["beats"]).len();
+    let mut downs: Vec<usize> =
+        ints(&b["downbeats"]).into_iter().filter(|&d| d >= 0 && (d as usize) < n).map(|d| d as usize).collect();
+    downs.sort();
+    downs.dedup();
+    if downs.is_empty() {
+        downs = (0..n).step_by(4).collect();
+    }
+    let bars: Vec<Value> = downs
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| {
+            let m = downs.get(i + 1).map(|&e| e - d).unwrap_or(4).clamp(1, 16);
+            json!({"start_beat": d, "meter": m})
+        })
+        .collect();
+    let nph = bars.len().div_ceil(4);
+    let phrases: Vec<Value> =
+        (0..nph).map(|p| json!({"start_bar": p * 4, "bars": 4.min(bars.len() - p * 4)})).collect();
+    let inten = ints(&b["beat_intensity"]);
+    let mean = |from: usize, to: usize| -> i64 {
+        let s: Vec<i64> = inten.iter().skip(from).take(to.saturating_sub(from)).copied().collect();
+        if s.is_empty() {
+            500
+        } else {
+            (s.iter().sum::<i64>() / s.len() as i64).clamp(0, 1000)
+        }
+    };
+    let labels = ['A', 'B', 'A', 'B', 'C', 'B'];
+    let mut sections = Vec::new();
+    let mut sp = 0;
+    let mut i = 0;
+    while sp < nph {
+        let np = 2.min(nph - sp);
+        let ch = labels[i % labels.len()];
+        let li = match ch {
+            'A' => 0,
+            'B' => 1,
+            _ => 2,
+        };
+        let from = downs.get(sp * 4).copied().unwrap_or(n);
+        let to = downs.get((sp + np) * 4).copied().unwrap_or(n);
+        let rep = labels.iter().cycle().take(i).filter(|&&c| c == ch).count();
+        sections.push(json!({
+            "label": ch.to_string(), "label_index": li, "repeat_index": rep,
+            "intensity": mean(from, to), "start_phrase": sp, "phrases": np, "free_play": false,
+        }));
+        sp += np;
+        i += 1;
+    }
+    let mut v =
+        json!({"schema": "mpe.structure/1", "bars": bars, "phrases": phrases, "sections": sections, "stand_in": true});
+    let id = mpe_core::content_id(&v).unwrap_or_default();
+    v["id"] = id.into();
+    v
+}

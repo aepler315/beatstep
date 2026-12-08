@@ -1,0 +1,82 @@
+// End-to-end smoke test of the browser shell's engine calls, in Node (no audio device, no
+// canvas): decode a song, find beats, build the stand-in structure, generate with the default
+// tileset, skin it, then play it with the shell's frame loop against a simulated audio clock
+// (auto-jump assist, right held) until the goal. Run after tools/web/build.sh:
+//   node tools/web/shell-smoke.mjs corpus/gen/det_kit_48k.wav
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import init, { Track, stand_in_structure, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
+import { planSegments, usToFrame } from '../../web/src/chunks.js';
+
+const songPath = process.argv[2] || 'corpus/gen/det_kit_48k.wav';
+await init({ module_or_path: readFileSync('web/pkg/mpe_wasm_bg.wasm') });
+
+const t0 = performance.now();
+const track = new Track(readFileSync(songPath), songPath);
+const beats = track.beats_json();
+const nBeats = JSON.parse(beats).beats.length;
+console.log(`decoded ${songPath}: ${track.rate()} Hz, ${track.channels()} ch, ${track.frames()} frames, ${nBeats} beats (${Math.round(performance.now() - t0)} ms)`);
+assert.ok(nBeats > 16);
+const ch0 = track.channel(0, 0, 1000);
+assert.equal(ch0.length, 1000);
+
+const ts = new Uint8Array(readFileSync('web/assets/default.mptiles'));
+assert.equal(JSON.parse(tileset_check(ts, '')).ok, true);
+const tampered = ts.slice();
+tampered[tampered.length - 30] ^= 0xff;
+const tc = JSON.parse(tileset_check(tampered, JSON.parse(tileset_check(ts, '')).package_sha256));
+assert.equal(tc.ok, false, 'a tampered package with an index hash is not used (TS-10)');
+
+const structure = stand_in_structure(beats);
+const out = JSON.parse(generate_level(beats, structure, ts, 2, 0));
+assert.ok(out.level, JSON.stringify(out.diagnostics));
+assert.equal(out.report.passed, true);
+const view = new TilesetView(ts);
+const skin = JSON.parse(view.skin(JSON.stringify(out.level)));
+assert.ok(skin.skin, 'skinned');
+const info = JSON.parse(view.info());
+assert.ok(info.atlases.length > 0 && view.atlas_rgba(0).length === info.atlases[0][0] * info.atlases[0][1] * 4);
+console.log(`level: ${out.level.actions.length} actions, verified; skin ${skin.skin.width}x${skin.skin.height}, tileset ${info.name}`);
+
+// Play: the same calls main.js makes, with a 60 Hz display and the audio clock at 0.
+const game = new Game(JSON.stringify(out.level), beats, JSON.stringify(out.physics), JSON.stringify({ auto_jump: true }), 20_000);
+const endUs = Math.floor((track.frames() * 1e6) / track.rate());
+const loopOk = game.set_loop(Math.max(0, endUs - 8_000_000), endUs);
+let ctxUs = 0;
+game.start(ctxUs + 150_000, game.start_song_us());
+game.input(game.heard_us(ctxUs), 2);
+let frames = 0;
+let deaths = 0;
+let planned = usToFrame(game.start_song_us(), track.rate());
+while (!game.done() && frames < 60 * 900) {
+  ctxUs = Math.round((frames * 1e6) / 60);
+  if (game.playing()) {
+    const r = game.frame(ctxUs);
+    if (r[1]) {
+      const s = game.pause(ctxUs);
+      game.catch_up();
+      game.start(ctxUs + 50_000, s);
+    }
+    if (r[2]) {
+      deaths++;
+      game.pause(ctxUs);
+    }
+  } else if (game.waiting_for_respawn()) {
+    game.respawn(ctxUs + 300_000);
+  }
+  // What the audio scheduler would plan for the next 1.5 s.
+  const until = usToFrame(game.song_us(ctxUs) + 1_500_000, track.rate());
+  if (until > planned) {
+    const segs = planSegments({ rate: track.rate(), totalFrames: track.frames(), loop: loopOk ? { startFrame: usToFrame(endUs - 8_000_000, track.rate()), endFrame: track.frames() } : null, from: planned, until });
+    for (const s of segs) assert.ok(s.frames > 0 && s.audioFrame + s.frames <= track.frames());
+    planned = until;
+  }
+  frames++;
+}
+const rep = JSON.parse(game.report());
+console.log(`played ${frames} frames: cleared ${rep.cleared}, grade ${rep.grade}, deaths ${deaths}, judged ${rep.judgments.length}`);
+assert.equal(rep.cleared, true);
+assert.equal(deaths, 0);
+assert.equal(rep.assist, true);
+assert.ok(JSON.parse(game.replay()).events.length >= 1);
+console.log('shell smoke test passed');

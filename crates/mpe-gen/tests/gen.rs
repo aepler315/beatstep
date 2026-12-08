@@ -270,3 +270,22 @@ fn gen06_trenches_and_full_graph_agree() {
         assert_eq!(softlocks_fast(&g, &p, &ReachParams::default(), spawn, goal).unwrap(), want);
     }
 }
+
+/// The stand-in structure (until M6) gives a verified level for a song whose first downbeat
+/// is not beat 0 and whose meter changes once.
+#[test]
+fn stand_in_structure_from_downbeats_verifies() {
+    let mut b = synth_beats(128, 300, 5, &[]);
+    let downs: Vec<usize> = (2..140).step_by(4).chain((142..300).step_by(3)).collect();
+    b["downbeats"] = serde_json::json!(downs);
+    let s = mpe_gen::synth::structure_from_beats(&b);
+    assert_eq!(s["bars"][0]["start_beat"], 2);
+    assert_eq!(s["bars"][35]["meter"], 3);
+    assert_eq!(s["id"], mpe_core::content_id(&s).unwrap().as_str());
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    for d in 1..=5 {
+        let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, 0));
+        assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
+    }
+}

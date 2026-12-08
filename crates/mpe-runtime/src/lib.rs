@@ -1,0 +1,274 @@
+//! The game runtime (spec 13) in plain integer Rust, so the browser shell stays thin and the
+//! same code is tested natively: the song clock (sec 2), fixed 240 Hz stepping against song
+//! time (sec 3), input rollback (sec 3.1), resync (sec 3.2), respawn hand-off (sec 4) and the
+//! end-of-song loop (sec 5). JS only schedules audio, reads timestamps and draws.
+
+pub mod clock;
+
+pub use clock::{LoopMap, Timeline};
+
+use mpe_gen::plan::Song;
+use mpe_physics::PhysicsProfile;
+use mpe_score::{tick_sub, Assists, Ctx, Level, Player, Replay, RunEvent, Stepped, ATTEMPT};
+use serde_json::Value;
+use std::collections::VecDeque;
+
+/// Snapshots kept for rollback: 60 ticks, 250 ms.
+pub const ROLLBACK_TICKS: usize = 60;
+/// Steps per frame before the runtime asks for a resync.
+pub const MAX_STEPS: u32 = 60;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Advance {
+    pub steps: u32,
+    /// Still behind the target after `MAX_STEPS`: pause audio, catch up, resume (sec 3.2).
+    pub behind: bool,
+    /// Died: `(count_in_tick, checkpoint_tick)`. The session waits for `respawned()`, after
+    /// the fade, once audio has been scheduled from the count-in.
+    pub died: Option<(i64, i64)>,
+    pub goal: bool,
+}
+
+/// One play of a level.
+pub struct Session {
+    cx: Ctx,
+    pl: Player,
+    out: Vec<RunEvent>,
+    /// State before each of the last ticks, with the trace length at that point.
+    snaps: VecDeque<(Player, usize)>,
+    /// Events applied in this attempt, in order (ticks rise within an attempt).
+    attempt: Vec<[i64; 3]>,
+    /// Every event, in play order, for the replay.
+    recorded: Vec<[i64; 3]>,
+    /// Events that arrived for a tick the simulation has not reached.
+    pending: Vec<[i64; 3]>,
+    waiting: bool,
+    done: bool,
+    pub late_events: u32,
+    pub rollbacks: u64,
+    pub resimulated_ticks: u64,
+    pub trace: Option<Vec<[i64; 7]>>,
+}
+
+impl Session {
+    pub fn new(level: Level, p: PhysicsProfile, song: Song, assists: Assists) -> Session {
+        let golden = level.golden_trace(&p);
+        let cx = Ctx::new(level, p, song, golden, assists);
+        let pl = Player::new(&cx);
+        Session {
+            cx,
+            pl,
+            out: Vec::new(),
+            snaps: VecDeque::new(),
+            attempt: Vec::new(),
+            recorded: Vec::new(),
+            pending: Vec::new(),
+            waiting: false,
+            done: false,
+            late_events: 0,
+            rollbacks: 0,
+            resimulated_ticks: 0,
+            trace: None,
+        }
+    }
+
+    pub fn from_json(level: &Value, beats: &Value, physics: &Value, assists: Assists) -> Result<Session, String> {
+        let l = Level::from_json(level)?;
+        let p = PhysicsProfile::from_artifact(physics).map_err(|e| format!("physics: {e:?}"))?;
+        Ok(Session::new(l, p, Song::from_beats(beats), assists))
+    }
+
+    pub fn with_trace(mut self) -> Session {
+        self.trace = Some(Vec::new());
+        self
+    }
+
+    pub fn level(&self) -> &Level {
+        &self.cx.level
+    }
+    pub fn player(&self) -> &Player {
+        &self.pl
+    }
+    pub fn tick(&self) -> i64 {
+        self.pl.tick
+    }
+    pub fn done(&self) -> bool {
+        self.done
+    }
+    pub fn waiting_for_respawn(&self) -> bool {
+        self.waiting
+    }
+    /// Locked during a count-in.
+    pub fn locked(&self) -> bool {
+        self.pl.tick < self.pl.locked_until
+    }
+
+    fn step_once(&mut self) -> Stepped {
+        let tl = self.trace.as_ref().map(|t| t.len()).unwrap_or(0);
+        self.snaps.push_back((self.pl.clone(), tl));
+        if self.snaps.len() > ROLLBACK_TICKS {
+            self.snaps.pop_front();
+        }
+        let t = self.pl.tick;
+        // Events due by this tick, in tick order and then arrival order.
+        self.pending.sort_by_key(|e| e[0]);
+        let due = self.pending.partition_point(|e| e[0] <= t);
+        for mut e in self.pending.drain(..due).collect::<Vec<_>>() {
+            if e[0] < t {
+                // Only reachable for an event clamped elsewhere; it acts now.
+                e = [t, 0, e[2]];
+            }
+            self.apply(e);
+        }
+        let r = self.pl.step(&self.cx, &mut self.out, self.trace.as_mut());
+        match r {
+            Stepped::Died => {
+                self.waiting = true;
+                self.snaps.clear();
+                self.attempt.clear();
+                self.pending.clear();
+                // The next attempt starts with the buttons still held, marked for the replay.
+                let e = [self.pl.tick, 0, self.pl.buttons | ATTEMPT];
+                self.recorded.push(e);
+                self.pl.apply(e);
+                self.attempt.push(e);
+            }
+            Stepped::Goal => self.done = true,
+            _ => {}
+        }
+        r
+    }
+
+    fn apply(&mut self, e: [i64; 3]) {
+        self.pl.apply(e);
+        self.recorded.push(e);
+        self.attempt.push(e);
+    }
+
+    /// Steps toward `target_tick`, at most `MAX_STEPS` steps.
+    pub fn advance_to(&mut self, target_tick: i64) -> Advance {
+        self.advance(target_tick, MAX_STEPS)
+    }
+
+    /// Steps toward `target_tick` without a step limit (catching up during a resync).
+    pub fn catch_up(&mut self, target_tick: i64) -> Advance {
+        self.advance(target_tick, u32::MAX)
+    }
+
+    fn advance(&mut self, target: i64, max: u32) -> Advance {
+        let mut a = Advance::default();
+        while !self.done && !self.waiting && self.pl.tick < target && a.steps < max {
+            a.steps += 1;
+            match self.step_once() {
+                Stepped::Died => a.died = Some(self.pl.respawn_ticks()),
+                Stepped::Goal => a.goal = true,
+                _ => {}
+            }
+        }
+        a.behind = !self.done && !self.waiting && self.pl.tick < target;
+        a
+    }
+
+    /// Audio has been scheduled from the count-in: the session follows the clock again.
+    pub fn respawned(&mut self) {
+        self.waiting = false;
+    }
+
+    /// A button change at song time `song_us` (already corrected, 12 sec 1). Returns true when
+    /// it was applied by rolling back.
+    pub fn input(&mut self, song_us: i64, buttons: i64) -> bool {
+        let (tick, sub) = tick_sub(song_us.max(0));
+        self.input_at([tick, sub, buttons & 7])
+    }
+
+    pub fn input_at(&mut self, e: [i64; 3]) -> bool {
+        if self.done {
+            return false;
+        }
+        if self.waiting {
+            // During the fade the old song time no longer counts: the buttons take effect at
+            // the start of the count-in.
+            self.pending.push([self.pl.tick, 0, e[2]]);
+            return false;
+        }
+        if e[0] >= self.pl.tick {
+            self.pending.push(e);
+            return false;
+        }
+        // Late: roll back to the event's tick, or to the oldest kept tick.
+        let Some(oldest) = self.snaps.front().map(|s| s.0.tick) else {
+            let mut e = e;
+            e[0] = self.pl.tick;
+            self.late_events += 1;
+            self.pending.push(e);
+            return false;
+        };
+        let mut e = e;
+        if e[0] < oldest {
+            e[0] = oldest;
+            e[1] = 0;
+            self.late_events += 1;
+        }
+        let now = self.pl.tick;
+        let k = self.snaps.iter().position(|s| s.0.tick == e[0]).unwrap_or(0);
+        let (snap, tl) = self.snaps[k].clone();
+        self.snaps.truncate(k);
+        self.pl = snap;
+        self.out.truncate(self.pl.events_len);
+        if let Some(t) = self.trace.as_mut() {
+            t.truncate(tl);
+        }
+        // Undo the events applied from that tick on, then replay them with the new one in place.
+        let keep = self.attempt.iter().position(|x| x[0] >= e[0]).unwrap_or(self.attempt.len());
+        let mut redo: Vec<[i64; 3]> = self.attempt.split_off(keep);
+        let undone = redo.len();
+        self.recorded.truncate(self.recorded.len() - undone);
+        let at = redo.iter().position(|x| x[0] > e[0]).unwrap_or(redo.len());
+        redo.insert(at, e);
+        redo.append(&mut self.pending);
+        self.pending = redo;
+        self.rollbacks += 1;
+        let before = self.pl.tick;
+        while !self.done && !self.waiting && self.pl.tick < now {
+            self.step_once();
+        }
+        self.resimulated_ticks += (self.pl.tick - before) as u64;
+        true
+    }
+
+    /// The replay of everything played so far (12 sec 7).
+    pub fn replay(&self) -> Replay {
+        let l = &self.cx.level;
+        let mut r = Replay::new(&l.level_key, l.start_tick, self.recorded.clone());
+        r.play_ticks = Some(self.pl.play_ticks);
+        r.assists = self.cx.assists;
+        r
+    }
+
+    /// The replay as JSON, with the count of events that arrived over 250 ms late
+    /// (13 sec 3.1; applied at the oldest kept tick).
+    pub fn replay_json(&self) -> Value {
+        let mut v = self.replay().to_json();
+        if self.late_events > 0 {
+            v["late_events"] = self.late_events.into();
+        }
+        v
+    }
+
+    /// The `ScoreReport` so far (final once `done`).
+    pub fn report(&self) -> Value {
+        let run = mpe_score::Run {
+            events: self.out.clone(),
+            deaths: self.pl.deaths,
+            cleared: self.pl.cleared,
+            tick: self.pl.tick,
+            play_ticks: self.pl.play_ticks,
+            trace: Vec::new(),
+        };
+        let mut v = mpe_score::score(&self.cx.level, &self.cx.song, &run, self.cx.assists);
+        if self.late_events > 0 {
+            v["late_events"] = self.late_events.into();
+        }
+        v
+    }
+}

@@ -1,0 +1,214 @@
+//! The parts of a generated level (`mpe.level/1`) that playing and judging need, plus the
+//! golden path re-simulated from the level's own actions.
+
+use mpe_core::grid::{decode_rle, Grid};
+use mpe_core::time::{sample_to_tick, sample_to_us};
+use mpe_gen::config::GridKind;
+use mpe_gen::plan::Song;
+use mpe_physics::{step, Body, GridWorld, Input, PhysicsProfile, U};
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub struct Action {
+    pub tick: i64,
+    pub hold: i64,
+    pub early: i64,
+    pub late: i64,
+    pub land_tick: i64,
+    pub section: usize,
+    pub beat: usize,
+    pub jump: bool,
+    /// Judged: a jump outside free play (12 sec 3).
+    pub judged: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Checkpoint {
+    pub tx: i64,
+    pub ty: i64,
+    pub sample: i64,
+    pub tick: i64,
+}
+
+/// Grid divisor per section: 1 beats, 2 half beats, 4 quarter beats.
+#[derive(Debug, Clone)]
+pub struct Level {
+    pub level_key: String,
+    pub grid: Grid,
+    pub spawn: (i64, i64),
+    pub goal: (i64, i64),
+    pub start_tick: i64,
+    pub actions: Vec<Action>,
+    pub checkpoints: Vec<Checkpoint>,
+    pub section_div: Vec<i64>,
+    pub section_free: Vec<bool>,
+}
+
+fn int(v: &Value, k: &str) -> Result<i64, String> {
+    v[k].as_i64().ok_or_else(|| format!("level: missing integer {k}"))
+}
+
+impl Level {
+    pub fn from_json(v: &Value) -> Result<Level, String> {
+        let g = &v["grid"];
+        let grid = decode_rle(
+            g["width"].as_u64().ok_or("level: grid.width")? as u32,
+            g["height"].as_u64().ok_or("level: grid.height")? as u32,
+            g["origin_ty"].as_i64().ok_or("level: grid.origin_ty")? as i32,
+            g["rle"].as_str().ok_or("level: grid.rle")?,
+        )
+        .map_err(|d| d.message)?;
+        let empty = Vec::new();
+        let zones = v["zones"].as_array().unwrap_or(&empty);
+        let n_sec = zones.iter().filter_map(|z| z["section"].as_u64()).max().map(|m| m as usize + 1).unwrap_or(0);
+        let mut section_free = vec![false; n_sec];
+        let mut intensity = vec![0i64; n_sec];
+        for z in zones {
+            if let Some(s) = z["section"].as_u64() {
+                section_free[s as usize] = z["free_play"].as_bool().unwrap_or(false);
+                intensity[s as usize] = z["intensity"].as_i64().unwrap_or(0);
+            }
+        }
+        let mut actions = Vec::new();
+        for a in v["actions"].as_array().unwrap_or(&empty) {
+            let jump = a["kind"].as_str() == Some("jump");
+            let section = int(a, "section")? as usize;
+            let free = section_free.get(section).copied().unwrap_or(false) || a.get("subdivision").is_none();
+            actions.push(Action {
+                tick: int(a, "tick")?,
+                hold: a["hold_ticks"].as_i64().unwrap_or(0),
+                early: a["window_early_ticks"].as_i64().unwrap_or(0),
+                late: a["window_late_ticks"].as_i64().unwrap_or(0),
+                land_tick: int(a, "land_tick")?,
+                section,
+                beat: a["beat_index"].as_u64().unwrap_or(0) as usize,
+                jump,
+                judged: jump && !free,
+            });
+        }
+        // The section's action grid (10 sec 3.1), raised to the finest subdivision its actions use.
+        let diff = mpe_gen::difficulty(v["inputs"]["params"]["difficulty"].as_u64().unwrap_or(3) as u8);
+        let mut section_div: Vec<i64> = intensity
+            .iter()
+            .map(|&i| match diff.grid {
+                GridKind::BeatsThinned | GridKind::Beats => 1,
+                GridKind::BeatsHalfWhenIntense => {
+                    if i >= 700 {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                GridKind::Half | GridKind::HalfQuarterOnsets => 2,
+            })
+            .collect();
+        for a in v["actions"].as_array().unwrap_or(&empty) {
+            if let (Some(s), Some(sub)) = (a["section"].as_u64(), a["subdivision"].as_i64()) {
+                if let Some(d) = section_div.get_mut(s as usize) {
+                    *d = (*d).max(sub);
+                }
+            }
+        }
+        let checkpoints = v["checkpoints"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .map(|c| {
+                let sample = int(c, "sample")?;
+                Ok(Checkpoint { tx: int(c, "tx")?, ty: int(c, "ty")?, sample, tick: sample_to_tick(sample) })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Level {
+            level_key: v["level_key"].as_str().unwrap_or("").to_string(),
+            grid,
+            spawn: (int(&v["spawn"], "x")?, int(&v["spawn"], "y")?),
+            goal: (int(&v["goal"], "tx")?, int(&v["goal"], "ty")?),
+            start_tick: v["start_tick"].as_i64().unwrap_or(0),
+            actions,
+            checkpoints,
+            section_div,
+            section_free,
+        })
+    }
+
+    pub fn spawn_body(&self) -> Body {
+        Body::new(self.spawn.0, self.spawn.1, true)
+    }
+
+    /// Whether the body's right edge has passed the goal column.
+    pub fn at_goal(&self, b: &Body, p: &PhysicsProfile) -> bool {
+        b.x + p.hitbox_w as i64 > self.goal.0 * U
+    }
+
+    /// The golden path as button events: right from `start_tick`, jump held for each jump
+    /// action's hold. Press times sit exactly on the nearest grid time (`sub_tick_us`).
+    pub fn golden_events(&self, song: &Song) -> Vec<[i64; 3]> {
+        // The same per-tick jump state as `golden_trace`, emitted on each change.
+        let mut ev = vec![[self.start_tick, 0, crate::RIGHT]];
+        let mut press_end = i64::MIN;
+        for a in self.actions.iter().filter(|a| a.jump) {
+            if a.tick < press_end {
+                // Still held from the last press: the press only extends the hold.
+                ev.retain(|e| !(e[0] == press_end && e[2] == crate::RIGHT));
+            } else {
+                let t_us = crate::tick_us(a.tick);
+                let sub = match self.nearest_grid_us(song, a.section, t_us) {
+                    Some(g) if g >= t_us && g - t_us <= crate::SUB_TICK_MAX => g - t_us,
+                    _ => 0,
+                };
+                ev.push([a.tick, sub, crate::RIGHT | crate::JUMP]);
+            }
+            press_end = a.tick + a.hold;
+            ev.push([press_end, 0, crate::RIGHT]);
+        }
+        ev
+    }
+
+    /// The golden body for every tick from `start_tick` until the goal (index = tick − start).
+    pub fn golden_trace(&self, p: &PhysicsProfile) -> Vec<Body> {
+        let world = GridWorld::new(&self.grid);
+        let mut b = self.spawn_body();
+        let mut out = vec![b];
+        let jumps: Vec<&Action> = self.actions.iter().filter(|a| a.jump).collect();
+        let mut next = 0;
+        let mut press_end = i64::MIN;
+        let mut k = self.start_tick;
+        let stop = self.actions.last().map(|a| a.land_tick).unwrap_or(self.start_tick) + 600 * mpe_core::TICK_HZ;
+        while k < stop && !b.dead && !self.at_goal(&b, p) {
+            while next < jumps.len() && jumps[next].tick <= k {
+                if jumps[next].tick == k {
+                    press_end = k + jumps[next].hold;
+                }
+                next += 1;
+            }
+            step(&mut b, p, &world, Input::right(k < press_end));
+            k += 1;
+            out.push(b);
+        }
+        out
+    }
+
+    /// The nearest time of the section's action grid to `t_us`, either side (12 sec 3).
+    pub fn nearest_grid_us(&self, song: &Song, section: usize, t_us: i64) -> Option<i64> {
+        let n = song.n();
+        if n == 0 {
+            return None;
+        }
+        let div = self.section_div.get(section).copied().unwrap_or(1).max(1);
+        // The beat at or before t (by sample), then candidates in that beat and its neighbours.
+        let s = mpe_core::time::us_to_sample(t_us);
+        let b = song.beats.partition_point(|&x| x <= s).saturating_sub(1);
+        let mut best: Option<i64> = None;
+        for bb in b.saturating_sub(1)..(b + 2).min(n) {
+            let parts = if bb + 1 < n { div } else { 1 };
+            for k in 0..parts {
+                let g = if parts == 1 { song.beats[bb] } else { song.sub_sample(bb, k, parts) };
+                let g_us = sample_to_us(g);
+                if best.is_none_or(|x| (g_us - t_us).abs() < (x - t_us).abs()) {
+                    best = Some(g_us);
+                }
+            }
+        }
+        best
+    }
+}

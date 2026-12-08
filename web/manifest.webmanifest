@@ -1,0 +1,9 @@
+{
+  "name": "beatstep",
+  "short_name": "beatstep",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#12151f",
+  "theme_color": "#1d2333",
+  "icons": []
+}

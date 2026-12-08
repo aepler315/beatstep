@@ -200,6 +200,7 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
     }
     let mut lines = module_lines();
     lines.extend(mpe_gen::selftest::gen_lines(&fixtures));
+    lines.extend(mpe_score::selftest::score_lines(&fixtures));
     for line in selftest::determinism_lines_with(lines, &fixtures) {
         println!("{line}");
     }

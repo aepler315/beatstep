@@ -92,6 +92,12 @@ jobs:
         with:
           name: det-wasm32-node
           path: det-wasm32-node.txt
+      - name: RT-03 chunk seams (web/src/chunks.js)
+        run: node tools/web/rt03-chunks.test.mjs
+      - name: Browser shell build and end-to-end smoke test in Node
+        run: |
+          ./tools/web/build.sh
+          node tools/web/shell-smoke.mjs corpus/gen/det_kit_48k.wav
 
   beat-eval:
     name: beat accuracy (BEAT-01..08)

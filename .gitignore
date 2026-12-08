@@ -4,3 +4,5 @@ node_modules/
 *.wasm
 __pycache__/
 /corpus/gen
+/web/pkg/
+/web/assets/

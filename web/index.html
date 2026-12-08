@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>beatstep</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#1d2333">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>beatstep</h1>
+    <span id="version" class="muted"></span>
+  </header>
+  <section id="setup">
+    <label class="file">Song <input id="file" type="file" accept="audio/*,.flac,.ogg,.mp3,.wav"></label>
+    <label>Difficulty
+      <select id="difficulty">
+        <option value="1">1 easy</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5 hard</option>
+      </select>
+    </label>
+    <label class="file">Tileset <input id="tsfile" type="file" accept=".mptiles"></label>
+    <span class="row"><input id="tsurl" type="url" placeholder="or a https:// tileset link"><button id="tsfetch">Load</button></span>
+    <details>
+      <summary>Assists and timing</summary>
+      <label>Speed <select id="speed"><option value="750">75 %</option><option value="900">90 %</option><option value="1000" selected>100 %</option></select></label>
+      <label><input id="cue" type="checkbox"> Beat cue</label>
+      <label><input id="wide" type="checkbox"> Wide windows</label>
+      <label><input id="autojump" type="checkbox"> Auto jump</label>
+      <label><input id="onebutton" type="checkbox"> One-button mode</label>
+      <label>Visual offset (ms) <input id="visual" type="number" value="0" step="5"></label>
+      <span>Audio offset <b id="offset">0 ms</b> <button id="taptest">Tap test</button></span>
+    </details>
+    <span class="row"><button id="play" disabled>Play</button><button id="resume" disabled>Resume</button><button id="stop">Stop</button></span>
+  </section>
+  <p id="status" role="status">Pick a song file. It stays on this device.</p>
+  <div id="stage"><canvas id="screen"></canvas><div id="hud"></div></div>
+  <section id="report" hidden>
+    <h2>Grade <span id="grade"></span></h2>
+    <p id="summary"></p>
+    <a id="replay" download="replay.json">Download the replay</a>
+  </section>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

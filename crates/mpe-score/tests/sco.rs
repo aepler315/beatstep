@@ -1,0 +1,329 @@
+//! SCO-01..10 (spec 15).
+
+use mpe_core::content_id;
+use mpe_gen::plan::Song;
+use mpe_physics::PhysicsProfile;
+use mpe_score::calib::{clicks, tap_offset, TapResult};
+use mpe_score::replay::{events_from_bytes, events_to_bytes};
+use mpe_score::score::{grade_for, Grade};
+use mpe_score::{play, score, score_replay, Assists, Level, Replay, RunEvent, ATTEMPT, JUMP, RIGHT};
+use serde_json::Value;
+
+fn fixture(n: &str) -> Value {
+    let p = format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+struct Fx {
+    level: Value,
+    beats: Value,
+    p: PhysicsProfile,
+}
+
+fn fx(d: u8) -> Fx {
+    let fixtures: Vec<(String, Value)> = ["beats_click_120", "structure_ABABCB", "physics_default"]
+        .iter()
+        .map(|n| (n.to_string(), fixture(n)))
+        .collect();
+    let (_, lv) = mpe_gen::selftest::fixture_levels(&fixtures, d..=d).remove(0);
+    Fx {
+        level: lv.unwrap().0,
+        beats: fixture("beats_click_120"),
+        p: PhysicsProfile::from_artifact(&fixture("physics_default")).unwrap(),
+    }
+}
+
+impl Fx {
+    fn l(&self) -> Level {
+        Level::from_json(&self.level).unwrap()
+    }
+    fn song(&self) -> Song {
+        Song::from_beats(&self.beats)
+    }
+    fn report(&self, events: Vec<[i64; 3]>, assists: Assists) -> Value {
+        let l = self.l();
+        let mut r = Replay::new(&l.level_key, l.start_tick, events);
+        r.assists = assists;
+        score_replay(&self.level, &self.beats, &self.p, &r).unwrap()
+    }
+}
+
+#[test]
+fn sco01_grade_boundaries() {
+    for sign in [1, -1] {
+        for (e, g) in [
+            (35_000, Grade::Perfect),
+            (35_001, Grade::Great),
+            (70_000, Grade::Great),
+            (70_001, Grade::Good),
+            (120_000, Grade::Good),
+            (120_001, Grade::Off),
+        ] {
+            assert_eq!(grade_for(sign * e, false), g, "{}", sign * e);
+        }
+    }
+    assert_eq!(grade_for(52_500, true), Grade::Perfect);
+    assert_eq!(grade_for(52_501, true), Grade::Great);
+}
+
+#[test]
+fn sco07_golden_replay_all_perfect_grade_s() {
+    let f = fx(3);
+    let golden = f.l().golden_events(&f.song());
+    let r = f.report(golden, Assists::default());
+    assert_eq!(r["cleared"], true, "{r}");
+    assert_eq!(r["grade"], "S", "{}", r["counts"]);
+    assert_eq!(r["counts"]["missed"], 0);
+    let judged = r["judgments"].as_array().unwrap();
+    assert!(!judged.is_empty());
+    assert!(judged.iter().all(|j| j["grade"] == "perfect"), "{}", r["counts"]);
+    assert!(judged.iter().all(|j| j["error_us"].as_i64().unwrap().abs() <= 1), "golden presses sit on the grid");
+    assert_eq!(r["pace_permille"], 1000);
+    assert_eq!(r["deaths"], 0);
+}
+
+#[test]
+fn sco02_one_beat_late_on_the_next_beat_is_perfect() {
+    // Follow the golden path, but stop for exactly one beat just before a flat jump, then go
+    // on with every later event one beat late. That jump is pressed a beat after its golden
+    // beat, on the next beat, at about the same place: perfect, though out of its own window.
+    let f = fx(3);
+    let l = f.l();
+    let song = f.song();
+    let flat = (1..l.actions.len())
+        .find(|&i| {
+            let a = &l.actions[i];
+            a.judged && f.level["actions"][i]["verb"] == "flat" && a.tick - l.actions[i - 1].land_tick >= 80
+        })
+        .expect("a flat jump with a run-up");
+    let a = l.actions[flat].clone();
+    let beat = 120; // ticks per beat at 120 BPM
+    let stop = a.tick - 40;
+    let mut ev: Vec<[i64; 3]> = l.golden_events(&song).into_iter().filter(|e| e[0] < stop).collect();
+    ev.push([stop, 0, 0]);
+    ev.push([stop + beat, 0, RIGHT]);
+    ev.extend(l.golden_events(&song).into_iter().filter(|e| e[0] >= stop).map(|e| [e[0] + beat, e[1], e[2]]));
+    let golden = l.golden_trace(&f.p);
+    let run = play(
+        &l,
+        &f.p,
+        &song,
+        &ev,
+        Some((a.land_tick + beat - l.start_tick + 60) as u64),
+        Assists::default(),
+        &golden,
+        false,
+    );
+    let r = score(&l, &song, &run, Assists::default());
+    let j = r["judgments"].as_array().unwrap().iter().find(|j| j["action"] == flat).unwrap().clone();
+    assert_eq!(j["grade"], "perfect", "{j}");
+    assert!(r["pace_permille"].as_i64().unwrap() < 1000);
+}
+
+#[test]
+fn sco03_attribution_after_stopping_and_after_a_respawn() {
+    let f = fx(3);
+    let l = f.l();
+    let song = f.song();
+    let golden = l.golden_trace(&f.p);
+    let g = l.golden_events(&song);
+    // Stop for two beats before the first judged action, then go on: the press still belongs
+    // to that action (attribution by place).
+    let first = l.actions.iter().position(|a| a.judged).unwrap();
+    let a0 = &l.actions[first];
+    let stop_at = a0.tick - 60;
+    let mut ev: Vec<[i64; 3]> = vec![[l.start_tick, 0, RIGHT], [stop_at, 0, 0], [stop_at + 240, 0, RIGHT]];
+    let late = 240;
+    for e in g.iter().skip(1) {
+        ev.push([e[0] + late, e[1], e[2]]);
+    }
+    let run = play(&l, &f.p, &song, &ev, None, Assists::default(), &golden, false);
+    let firsts: Vec<usize> = run
+        .events
+        .iter()
+        .filter_map(|e| if let RunEvent::Takeoff { action, .. } = e { Some(*action) } else { None })
+        .take(5)
+        .collect();
+    assert_eq!(firsts[0], first, "{:?}", &run.events[..5.min(run.events.len())]);
+    // Die: follow the golden path but skip one gap jump, respawn, then play the golden path
+    // from the checkpoint. Presses after the respawn go to the actions after the checkpoint.
+    let gaps: Vec<usize> = (0..l.actions.len()).filter(|&i| f.level["actions"][i]["verb"] == "gap" && i > 20).collect();
+    let mut found = None;
+    for &gi in &gaps {
+        let t = l.actions[gi].tick;
+        let ev: Vec<[i64; 3]> = g.iter().copied().filter(|e| e[0] < t).chain([[t, 0, RIGHT]]).collect();
+        let probe =
+            play(&l, &f.p, &song, &ev, Some((t - l.start_tick + 2400) as u64), Assists::default(), &golden, false);
+        if let Some(RunEvent::Respawn { tick, checkpoint_tick }) =
+            probe.events.iter().find(|e| matches!(e, RunEvent::Respawn { .. })).cloned()
+        {
+            found = Some((ev, tick, checkpoint_tick));
+            break;
+        }
+    }
+    let (mut ev, died, checkpoint_tick) = found.expect("skipping a gap jump kills");
+    // The count-in starts a bar before the checkpoint; mark the new attempt there.
+    let cps: Vec<&mpe_score::level::Checkpoint> = l.checkpoints.iter().filter(|c| c.tick == checkpoint_tick).collect();
+    let count_in = if cps.is_empty() { l.start_tick } else { checkpoint_tick - 480 };
+    ev.push([count_in.max(0), 0, RIGHT | ATTEMPT]);
+    for e in g.iter().skip(1).filter(|e| e[0] >= checkpoint_tick) {
+        ev.push(*e);
+    }
+    let run = play(&l, &f.p, &song, &ev, None, Assists::default(), &golden, false);
+    assert_eq!(run.deaths, 1, "died at {died}");
+    assert!(run.cleared, "the golden path after the respawn reaches the goal");
+    let r = score(&l, &song, &run, Assists::default());
+    for j in r["judgments"].as_array().unwrap() {
+        let a = &l.actions[j["action"].as_u64().unwrap() as usize];
+        if a.tick >= checkpoint_tick {
+            assert_eq!(j["grade"], "perfect", "{j}");
+        }
+    }
+    assert_eq!(r["deaths"], 1);
+    assert_ne!(r["grade"], "S");
+}
+
+#[test]
+fn sco04_scores_are_deterministic() {
+    // Same replay, same report, every time; the cross-target part is the determinism check.
+    let f = fx(3);
+    let g = f.l().golden_events(&f.song());
+    let s = mpe_score::selftest::scripted_events(&g);
+    let a = content_id(&f.report(s.clone(), Assists::default())).unwrap();
+    let b = content_id(&f.report(s, Assists::default())).unwrap();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn sco05_combo_and_pace_by_hand() {
+    // A scripted replay, scored again by hand from its judgments with the 12 sec 4 formulas.
+    let f = fx(3);
+    let l = f.l();
+    let g = l.golden_events(&f.song());
+    let r = f.report(mpe_score::selftest::scripted_events(&g), Assists::default());
+    let js = r["judgments"].as_array().unwrap();
+    let pts = |g: &str| match g {
+        "perfect" => 300,
+        "great" => 200,
+        "good" => 100,
+        "off" => 25,
+        _ => 0,
+    };
+    let (mut score, mut combo, mut sum) = (0i64, 0i64, 0i64);
+    for j in js {
+        let p = pts(j["grade"].as_str().unwrap());
+        let mult = 1000 + 25 * combo.min(40);
+        score += (p * mult + 500) / 1000;
+        sum += p;
+        combo = if p >= 100 { combo + 1 } else { 0 };
+    }
+    let pace = r["pace_permille"].as_i64().unwrap();
+    let bonus = (sum * pace + 5000) / 10_000;
+    assert_eq!(r["score"].as_i64().unwrap(), score + bonus, "{}", r["counts"]);
+    let acc = (1000 * sum + 150 * js.len() as i64) / (300 * js.len() as i64);
+    assert_eq!(r["accuracy_permille"].as_i64().unwrap(), acc);
+    // The scripted shifts give a mix of grades.
+    let c = &r["counts"];
+    assert!(
+        c["perfect"].as_i64().unwrap() > 0 && c["great"].as_i64().unwrap() > 0 && c["off"].as_i64().unwrap() > 0,
+        "{c}"
+    );
+}
+
+#[test]
+fn sco06_drops_and_free_play_not_judged() {
+    let f = fx(3);
+    let mut level = f.level.clone();
+    // Mark section 1 free play and turn one action into a drop.
+    for z in level["zones"].as_array_mut().unwrap() {
+        if z["section"] == 1 {
+            z["free_play"] = true.into();
+        }
+    }
+    let drop_i = 3;
+    level["actions"][drop_i]["kind"] = "drop".into();
+    let l = Level::from_json(&level).unwrap();
+    assert!(!l.actions[drop_i].judged);
+    let free: Vec<usize> = (0..l.actions.len()).filter(|&i| l.actions[i].section == 1).collect();
+    assert!(!free.is_empty() && free.iter().all(|&i| !l.actions[i].judged));
+    let song = f.song();
+    let golden = l.golden_trace(&f.p);
+    let run = play(&l, &f.p, &song, &l.golden_events(&song), None, Assists::default(), &golden, false);
+    let r = score(&l, &song, &run, Assists::default());
+    for j in r["judgments"].as_array().unwrap() {
+        let i = j["action"].as_u64().unwrap() as usize;
+        assert!(i != drop_i && !free.contains(&i));
+    }
+}
+
+#[test]
+fn sco08_tap_test() {
+    let c = clicks(1_000_000);
+    // +40 ms with ±10 ms jitter, a wild first tap (discarded) and two outliers.
+    let jitter = [
+        3_000i64, -7_000, 9_000, -2_000, 10_000, -10_000, 1_000, -4_000, 6_000, -9_000, 0, 5_000, -6_000, 8_000,
+        -1_000, 2_000,
+    ];
+    let mut taps: Vec<i64> = c.iter().zip(jitter).map(|(&c, j)| c + 40_000 + j).collect();
+    taps[0] += 250_000;
+    taps[6] += 230_000; // outlier
+    taps[11] -= 200_000; // outlier
+    match tap_offset(&taps, &c) {
+        TapResult::Offset { offset_us, used } => {
+            assert!((offset_us - 40_000).abs() <= 5_000, "{offset_us}");
+            assert_eq!(used, 10);
+        }
+        r => panic!("{r:?}"),
+    }
+    // Too few taps.
+    assert!(matches!(tap_offset(&taps[..10], &c), TapResult::TryAgain { .. }));
+}
+
+#[test]
+fn sco09_assists_flagged_level_unchanged() {
+    let f = fx(3);
+    let key = f.level["level_key"].clone();
+    let l = f.l();
+    let song = f.song();
+    // Auto-jump with the player only holding right reaches the goal with all perfects.
+    let a = Assists { auto_jump: true, ..Default::default() };
+    let r = f.report(vec![[l.start_tick, 0, RIGHT]], a);
+    assert_eq!(r["assist"], true);
+    assert_eq!(r["cleared"], true);
+    assert_eq!(r["counts"]["missed"], 0, "{}", r["counts"]);
+    for a in [
+        Assists { wide_windows: true, ..Default::default() },
+        Assists { beat_cue: true, ..Default::default() },
+        Assists { speed_permille: 750, ..Default::default() },
+    ] {
+        let r = f.report(l.golden_events(&song), a);
+        assert_eq!(r["assist"], true);
+        assert_eq!(r["level_key"], key);
+    }
+    assert_eq!(f.report(l.golden_events(&song), Assists::default())["assist"], false);
+    // Wider windows turn a 50 ms error into a perfect.
+    assert_eq!(grade_for(50_000, true), Grade::Perfect);
+}
+
+#[test]
+fn sco10_replay_size_and_round_trip() {
+    let mut ev = Vec::new();
+    let mut t = 0i64;
+    for i in 0..600i64 {
+        t += 60 + (i * 37) % 200;
+        ev.push([t, (i * 997) % 4167, if i % 2 == 0 { RIGHT | JUMP } else { RIGHT }]);
+    }
+    let b = events_to_bytes(&ev);
+    assert!(b.len() < 5 * 1024, "{} bytes", b.len());
+    assert_eq!(events_from_bytes(&b).unwrap(), ev);
+    // JSON round trip, and a respawn's backward tick survives the zigzag delta.
+    let mut r = Replay::new("sha256:00", 0, ev.clone());
+    r.events.push([100, 0, RIGHT | ATTEMPT]);
+    r.play_ticks = Some(123_456);
+    let back = Replay::from_json(&r.to_json()).unwrap();
+    assert_eq!(back, r);
+    assert_eq!(events_from_bytes(&events_to_bytes(&r.events)).unwrap(), r.events);
+    // Garbage is rejected, never a panic.
+    assert!(events_from_bytes(&[0xff; 12]).is_err());
+    assert!(events_from_bytes(&[5, 1]).is_err());
+}

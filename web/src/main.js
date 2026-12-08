@@ -1,0 +1,299 @@
+// The app shell (13): pick a song, analyse and generate in the worker, then play with the
+// engine's runtime (mpe-runtime through the wasm Game) keeping music, physics and screen in
+// step. Everything runs on the device.
+import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
+import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
+import { Controls } from './input.js';
+import { Renderer } from './render.js';
+import { runTapTest } from './calib.js';
+import { accept, fetchTileset } from './tilesets.js';
+
+const $ = (id) => document.getElementById(id);
+const SR = 22050; // canonical analysis rate: beat samples are at this rate
+
+const state = {
+  tileset: null, // package bytes
+  view: null,
+  renderer: null,
+  song: null, // { name, beats, structure, rate, channels, frames, pcm }
+  level: null, // { level, report, physics }
+  game: null,
+};
+
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+let nextId = 1;
+const pending = new Map();
+worker.onmessage = (e) => {
+  const p = pending.get(e.data.id);
+  pending.delete(e.data.id);
+  if (p) (e.data.ok ? p.resolve : p.reject)(e.data);
+};
+function ask(msg, transfer = []) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    worker.postMessage({ ...msg, id }, transfer);
+  });
+}
+
+function status(text) {
+  $('status').textContent = text;
+}
+
+const settings = {
+  get offsetUs() {
+    return Number(localStorage.getItem('mpe.audio_offset_us') || 0);
+  },
+  set offsetUs(v) {
+    localStorage.setItem('mpe.audio_offset_us', String(v));
+  },
+};
+
+async function boot() {
+  await init();
+  $('version').textContent = core_version();
+  try {
+    const r = await fetch('assets/default.mptiles');
+    state.tileset = new Uint8Array(await r.arrayBuffer());
+    state.view = new TilesetView(state.tileset);
+  } catch (err) {
+    status(`The default tileset did not load (${err}); drawing plain shapes.`);
+  }
+  state.renderer = new Renderer($('screen'), state.view);
+  await state.renderer.load();
+  $('offset').textContent = `${Math.round(settings.offsetUs / 1000)} ms`;
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+$('file').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  status(`Analysing ${f.name}…`);
+  $('play').disabled = true;
+  try {
+    const bytes = await f.arrayBuffer();
+    const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
+    const beats = JSON.parse(r.beats);
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm };
+    const n = beats.beats.length;
+    const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
+    status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
+    await generate();
+  } catch (err) {
+    status(`That file could not be analysed: ${err.error || err}`);
+  }
+});
+
+async function generate() {
+  if (!state.song) return;
+  const d = Number($('difficulty').value);
+  status(`Generating difficulty ${d}…`);
+  const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
+  const out = JSON.parse(r.out);
+  if (!out.level) {
+    status(`No level: ${JSON.stringify(out.diagnostics)}`);
+    return;
+  }
+  state.level = out;
+  const skin = state.view ? JSON.parse(state.view.skin(JSON.stringify(out.level))).skin : null;
+  state.renderer.setLevel(out.level, skin, out.physics);
+  const passed = out.report && out.report.passed;
+  status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
+  $('play').disabled = false;
+}
+$('difficulty').addEventListener('change', generate);
+
+// ---- play ----
+
+function phraseStartsUs(beats, st) {
+  const b = beats.beats;
+  const bars = st.bars || [];
+  return (st.phrases || [])
+    .map((p) => bars[p.start_bar])
+    .filter(Boolean)
+    .map((bar) => Math.round((b[Math.min(bar.start_beat, b.length - 1)] * 1e6) / SR));
+}
+
+function beatAt(beats, songUs) {
+  const b = beats.beats;
+  const s = (songUs * SR) / 1e6;
+  let lo = 0;
+  let hi = b.length - 1;
+  if (!b.length || s < b[0]) return 0;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (b[m] <= s) lo = m;
+    else hi = m - 1;
+  }
+  const next = b[lo + 1] ?? b[lo] + (b[lo] - (b[lo - 1] ?? b[lo] - SR / 2));
+  return lo + (s - b[lo]) / Math.max(1, next - b[lo]);
+}
+
+async function play() {
+  const { song, level } = state;
+  if (!song || !level) return;
+  if (state.game) state.game.free();
+  let ctx;
+  try {
+    ctx = new AudioContext({ sampleRate: song.rate, latencyHint: 'interactive' });
+  } catch {
+    ctx = new AudioContext({ latencyHint: 'interactive' });
+  }
+  await ctx.resume();
+  const assists = {
+    speed_permille: Number($('speed').value),
+    beat_cue: $('cue').checked,
+    auto_jump: $('autojump').checked,
+    wide_windows: $('wide').checked,
+  };
+  const heardOffset = outputLatencyUs(ctx) + settings.offsetUs;
+  const game = new Game(JSON.stringify(level.level), song.beats, JSON.stringify(level.physics), JSON.stringify(assists), heardOffset);
+  state.game = game;
+  const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, channel: (c, from, n) => song.pcm[c].subarray(from, from + n) };
+  const player = new Player(ctx, pcm);
+  const endUs = Math.floor((song.frames * 1e6) / song.rate);
+  const starts = phraseStartsUs(song.beatsV, JSON.parse(song.structure));
+  const loopStart = [...starts].reverse().find((s) => s < endUs && endUs - s >= 4_000_000) ?? Math.max(0, endUs - 8_000_000);
+  if (game.set_loop(loopStart, endUs)) player.setLoop(loopStart, endUs);
+
+  const lead = 0.15;
+  const startAt = ctx.currentTime + lead;
+  const s0 = game.start_song_us();
+  game.start(startAt * 1e6, s0);
+  player.start(s0, startAt, assists.speed_permille);
+
+  const controls = new Controls(
+    (buttons, tMs) => {
+      if (!game.playing() && !game.waiting_for_respawn()) return;
+      game.input(game.heard_us(ctxUsAt(ctx, tMs)), buttons);
+    },
+    { oneButton: $('onebutton').checked },
+  );
+  controls.attach($('screen'));
+  let fadeUntil = 0;
+  let deathAt = 0;
+  let running = true;
+
+  const stop = (why) => {
+    running = false;
+    controls.detach();
+    player.stop();
+    ctx.close();
+    status(why);
+  };
+
+  document.onvisibilitychange = () => {
+    if (document.hidden && game.playing()) {
+      game.pause(ctxUsAt(ctx, performance.now()));
+      player.stop();
+      status('Paused. Press Resume.');
+      $('resume').disabled = false;
+    }
+  };
+  $('resume').onclick = () => {
+    const at = ctx.currentTime + 0.1;
+    const s = game.pause(ctxUsAt(ctx, performance.now()));
+    game.start(at * 1e6, s);
+    player.start(s, at, assists.speed_permille);
+    $('resume').disabled = true;
+    status('');
+  };
+  $('stop').onclick = () => stop('Stopped.');
+
+  const tick = () => {
+    if (!running) return;
+    controls.pollGamepads();
+    const now = ctxUsAt(ctx, performance.now());
+    if (game.playing()) {
+      const r = game.frame(now);
+      if (r[1]) {
+        // Behind by more than 60 ticks (13 sec 3.2): pause, catch up, resume in step.
+        const s = game.pause(now);
+        player.stop();
+        game.catch_up();
+        const at = ctx.currentTime + 0.05;
+        game.start(at * 1e6, s);
+        player.start(s, at, assists.speed_permille);
+      }
+      if (r[2]) {
+        // Death (13 sec 4): fade 300 ms, then count in from a bar before the checkpoint.
+        player.fadeOut(0.3);
+        deathAt = performance.now();
+        fadeUntil = deathAt + 300;
+        game.pause(now);
+      }
+      if (r[5] || game.done()) {
+        player.blip(state.view ? state.view.sfx('goal') : null);
+        const rep = JSON.parse(game.report());
+        showReport(rep, game.replay());
+        stop(`Cleared: grade ${rep.grade}.`);
+        return;
+      }
+    } else if (game.waiting_for_respawn() && performance.now() >= fadeUntil) {
+      const at = ctx.currentTime + 0.05;
+      const s = game.respawn(at * 1e6);
+      player.start(s, at, assists.speed_permille);
+    }
+    player.pump();
+    const heard = game.heard_us(now);
+    const shown = heard + Number($('visual').value) * 1000;
+    const fade = game.waiting_for_respawn() ? (performance.now() - deathAt) / 300 : 0;
+    state.renderer.draw(game.body(), beatAt(song.beatsV, shown), shown, { fade, cue: assists.beat_cue });
+    $('hud').textContent = `deaths ${game.body()[8]}`;
+    requestAnimationFrame(tick);
+  };
+  status('');
+  requestAnimationFrame(tick);
+}
+$('play').addEventListener('click', play);
+
+function showReport(rep, replay) {
+  const c = rep.counts || {};
+  $('report').hidden = false;
+  $('grade').textContent = rep.grade;
+  $('summary').textContent = `score ${rep.score}, accuracy ${(rep.accuracy_permille / 10).toFixed(1)} %, perfect ${c.perfect ?? 0}, great ${c.great ?? 0}, good ${c.good ?? 0}, off ${c.off ?? 0}, missed ${c.missed ?? 0}, deaths ${rep.deaths}`;
+  const blob = new Blob([replay], { type: 'application/json' });
+  $('replay').href = URL.createObjectURL(blob);
+}
+
+async function useTileset(r) {
+  const warn = (r.diagnostics || []).filter((d) => d.level !== 'info').map((d) => d.code);
+  if (!r.ok) {
+    status(`That tileset was not used: ${warn.join(', ') || 'it did not load'}.`);
+    return;
+  }
+  if (state.view) state.view.free();
+  state.tileset = r.bytes;
+  state.view = new TilesetView(r.bytes);
+  state.renderer = new Renderer($('screen'), state.view);
+  await state.renderer.load();
+  status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}.`);
+  if (state.song) await generate();
+}
+$('tsfile').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  if (f) await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+});
+$('tsfetch').addEventListener('click', async () => {
+  try {
+    await useTileset(await fetchTileset($('tsurl').value.trim()));
+  } catch (err) {
+    status(`Could not fetch the tileset: ${err.message || err}`);
+  }
+});
+
+$('taptest').addEventListener('click', async () => {
+  const ctx = new AudioContext({ latencyHint: 'interactive' });
+  await ctx.resume();
+  status('Tap along with the 16 clicks (any key or the screen).');
+  const r = await runTapTest(ctx, (n) => status(`Tap along… ${n}`));
+  ctx.close();
+  if (r.try_again) status(`Those taps were too uneven (${r.used} usable). Try again.`);
+  else {
+    settings.offsetUs = r.offset_us;
+    $('offset').textContent = `${Math.round(r.offset_us / 1000)} ms`;
+    status(`Audio offset set to ${Math.round(r.offset_us / 1000)} ms from ${r.used} taps.`);
+  }
+});
+
+boot();
