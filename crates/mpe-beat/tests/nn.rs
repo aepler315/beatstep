@@ -180,3 +180,85 @@ fn zero_sized_layers_are_refused_when_loading() {
     }
     assert!(nn::BeatThis::from_weights(&z).is_err());
 }
+
+/// Weights whose layer shapes do not chain (a stem that takes two channels, a block that takes
+/// more channels than the one before makes, a projection or feed-forward layer of the wrong
+/// width) parse, and used to load and then read past a buffer, or a row, on the first
+/// non-silent audio. They are refused when the model is built, and the analysis falls back to
+/// the classic result with `BEAT_NN_UNAVAILABLE` (BEAT-11).
+#[test]
+fn incompatible_layer_shapes_are_refused_when_loading() {
+    let bytes = weights::random("tiny", TINY, 4);
+    let (sd, td) = (TINY.stem_dim, TINY.transformer_dim);
+    // the file as written to disk, with one tensor replaced (zeros of the new shape)
+    let file = |swap: &[(&str, Vec<usize>)]| {
+        let w = weights::Weights::parse(&bytes).unwrap();
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| match swap.iter().find(|(s, _)| s == n) {
+                Some((_, shape)) => (n.clone(), shape.clone(), vec![0.0; shape.iter().product()]),
+                None => (n.clone(), t.shape.clone(), t.data.clone()),
+            })
+            .collect();
+        weights::Weights::write("mismatch", w.header["hparams"].clone(), &tensors)
+    };
+    type Swap = Vec<(&'static str, Vec<usize>)>;
+    let cases: [(&str, Swap); 6] = [
+        ("stem with two input channels", vec![("frontend.stem.conv2d.weight", vec![sd, 2, 4, 3])]),
+        // block 1 makes 4·sd channels; block 2 is told it gets 3·sd
+        ("block conv after a mismatched block", vec![("frontend.blocks.2.conv2d.weight", vec![8 * sd, 3 * sd, 2, 3])]),
+        // a partial transformer narrower than the channels it is given
+        (
+            "partial attention",
+            vec![
+                ("frontend.blocks.1.partial.attnT.norm.gamma", vec![sd]),
+                ("frontend.blocks.1.partial.attnT.to_qkv.weight", vec![3 * sd, sd]),
+                ("frontend.blocks.1.partial.attnT.to_gates.weight", vec![1, sd]),
+                ("frontend.blocks.1.partial.attnT.to_gates.bias", vec![1]),
+                ("frontend.blocks.1.partial.attnT.to_out.0.weight", vec![sd, sd]),
+            ],
+        ),
+        ("projection", vec![("frontend.linear.weight", vec![td, 8 * sd * 4 + 1])]),
+        ("feed-forward output", vec![("transformer_blocks.layers.0.1.net.4.weight", vec![td, 5 * td])]),
+        ("gates", vec![("transformer_blocks.layers.0.0.to_gates.weight", vec![td / 16, td + 8])]),
+    ];
+    let ok = weights::Weights::parse(&file(&[])).unwrap();
+    let m = nn::BeatThis::from_weights(&ok).expect("the unchanged file loads");
+    let a = audio(clicks(8.0, 120.0));
+    let classic = analyze_beats(&a, &BeatParams::default()).value.unwrap().artifact;
+    assert_eq!(
+        analyze_beats_with(&a, &BeatParams { tier: Tier::Neural }, Some(&m)).value.unwrap().artifact["tier"],
+        "neural"
+    );
+    for (what, swap) in cases {
+        let w = weights::Weights::parse(&file(&swap)).unwrap_or_else(|e| panic!("{what}: the file parses: {e}"));
+        let model = nn::BeatThis::from_weights(&w);
+        assert!(model.is_err(), "{what}: loaded");
+        eprintln!("{what}: {}", model.as_ref().err().unwrap());
+        let r = analyze_beats_with(&a, &BeatParams { tier: Tier::Neural }, model.as_ref().ok());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"), "{what}");
+        let art = r.value.expect("classic result").artifact;
+        assert_eq!(art["tier"], "classic", "{what}");
+        for k in ["beats", "downbeats", "onsets"] {
+            assert_eq!(art[k], classic[k], "{what}: {k}");
+        }
+    }
+}
+
+/// The rotary table must match the head size exactly: a longer stored table used to be read
+/// with the wrong row stride.
+#[test]
+fn rotary_table_must_match_the_head_size() {
+    let bytes = weights::random("tiny", TINY, 5);
+    let rope = |n: usize| {
+        let mut w = weights::Weights::parse(&bytes).unwrap();
+        let t = weights::Tensor { shape: vec![n], data: vec![0.5; n] };
+        w.tensors.insert("transformer_blocks.rotary_embed.freqs".into(), t);
+        nn::BeatThis::from_weights(&w)
+    };
+    let hd = TINY.head_dim;
+    assert!(rope(hd / 2).is_ok());
+    assert!(rope(hd / 2 - 1).is_err());
+    assert!(rope(hd / 2 + 1).is_err());
+}

@@ -71,6 +71,9 @@ impl Lin {
             return Err(format!("{name}.weight is not a matrix"));
         }
         let (out, inp) = (t.shape[0], t.shape[1]);
+        if out.checked_mul(inp) != Some(t.data.len()) {
+            return Err(format!("{name}.weight: the shape does not match its values"));
+        }
         let b = if bias { Some(vec_of(w.get(&format!("{name}.bias"))?, out, name)?) } else { None };
         let mut wt = vec![0.0f32; out * inp];
         for o in 0..out {
@@ -202,11 +205,14 @@ impl Attn {
         let heads = gates.out;
         let dh = qkv.out / 3 / heads.max(1);
         // dh 0 would scale scores by 1/√0
+        // every projection reads the normed input and the output goes back onto it
         if heads == 0
             || dh == 0
             || dh * heads * 3 != qkv.out
             || qkv.inp != norm.len()
+            || gates.inp != norm.len()
             || out.inp != heads * dh
+            || out.out != norm.len()
             || dh % 2 != 0
         {
             return Err(format!("{name}: attention shapes do not fit together"));
@@ -289,11 +295,16 @@ struct Ff {
 
 impl Ff {
     fn new(w: &Weights, name: &str) -> Result<Ff, String> {
-        Ok(Ff {
+        let f = Ff {
             norm: w.get(&format!("{name}.net.0.gamma"))?.data.clone(),
             l1: Lin::new(w, &format!("{name}.net.1"), true)?,
             l2: Lin::new(w, &format!("{name}.net.4"), true)?,
-        })
+        };
+        let d = f.norm.len();
+        if f.l1.inp != d || f.l2.inp != f.l1.out || f.l2.out != d {
+            return Err(format!("{name}: feed-forward shapes do not fit together"));
+        }
+        Ok(f)
     }
     fn apply(&self, x: &[f32], n: usize) -> Vec<f32> {
         let xn = rms_norm(x, n, &self.norm);
@@ -335,6 +346,9 @@ impl ConvBlock {
         if t.shape.len() != 4 || t.shape[3] != 3 || t.shape.contains(&0) {
             return Err(format!("{conv}: unexpected kernel shape {:?}", t.shape));
         }
+        if t.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)) != Some(t.data.len()) {
+            return Err(format!("{conv}: the kernel shape does not match its values"));
+        }
         let bn = Bn::new(w, bn)?;
         if bn.a.len() != t.shape[0] {
             return Err(format!("{conv}: batch norm size differs from the channel count"));
@@ -342,9 +356,18 @@ impl ConvBlock {
         Ok(ConvBlock { w: t.data.clone(), out: t.shape[0], inp: t.shape[1], kh: t.shape[2], bn })
     }
 
+    /// The output height for an input `f` bands high (stride = kernel height, no padding).
+    fn height(&self, f: usize) -> usize {
+        if f >= self.kh {
+            (f - self.kh) / self.kh + 1
+        } else {
+            0
+        }
+    }
+
     fn apply(&self, x: &[f32], f: usize, t: usize) -> (Vec<f32>, usize) {
         let kh = self.kh;
-        let fo = if f >= kh { (f - kh) / kh + 1 } else { 0 };
+        let fo = self.height(f);
         let kl = self.inp * kh * 3;
         let mut y = vec![0.0f32; self.out * fo * t];
         let mut col = vec![0.0f32; kl];
@@ -432,18 +455,61 @@ impl BeatThis {
         if head.out != 2 || head.inp != norm.len() || proj.out != norm.len() {
             return Err("the output head does not fit the model width".into());
         }
+        // Every layer must take what the one before it makes: `forward` indexes its buffers
+        // by these sizes, so a file whose shapes do not chain is refused here, before any
+        // audio, rather than reading past a buffer during inference.
+        let mut c = 1; // the stem sees the mel spectrogram as one channel
+        let mut f = super::mel::N_MELS;
+        let width = |a: usize, b: usize| a.checked_mul(b).ok_or_else(|| "the model is too large".to_string());
+        if stem.inp != c {
+            return Err(format!("frontend.stem.conv2d takes {} input channels; the spectrogram has 1", stem.inp));
+        }
+        f = stem.height(f);
+        c = stem.out;
+        for (i, b) in blocks.iter().enumerate() {
+            if let Some(p) = &b.partial {
+                let dims = [
+                    ("attnF", p.attn_f.norm.len()),
+                    ("ffF", p.ff_f.norm.len()),
+                    ("attnT", p.attn_t.norm.len()),
+                    ("ffT", p.ff_t.norm.len()),
+                ];
+                if let Some((n, d)) = dims.iter().find(|(_, d)| *d != c) {
+                    return Err(format!("frontend.blocks.{i}.partial.{n} works on {d} channels; it is given {c}"));
+                }
+            }
+            if b.conv.inp != c {
+                return Err(format!("frontend.blocks.{i}.conv2d takes {} channels; it is given {c}", b.conv.inp));
+            }
+            f = b.conv.height(f);
+            c = b.conv.out;
+        }
+        if proj.inp != width(c, f)? {
+            return Err(format!("frontend.linear takes {} features; the frontend gives {c}×{f}", proj.inp));
+        }
+        for (l, (a, fw)) in layers.iter().enumerate() {
+            if a.norm.len() != proj.out || fw.norm.len() != proj.out {
+                return Err(format!("transformer_blocks.layers.{l} does not fit the model width {}", proj.out));
+            }
+        }
         // The shared rotary embedding: its frequencies are stored with the weights when the
         // checkpoint has them; otherwise the library default (theta 10 000).
-        let dh = layers.first().map(|l| l.0.dh).unwrap_or(32);
+        let attns: Vec<&Attn> = blocks
+            .iter()
+            .filter_map(|b| b.partial.as_ref())
+            .flat_map(|p| [&p.attn_f, &p.attn_t])
+            .chain(layers.iter().map(|l| &l.0))
+            .collect();
+        let dh = attns.first().map(|a| a.dh).unwrap_or(32);
         let freqs = match w.tensors.iter().find(|(k, _)| k.ends_with("rotary_embed.freqs")) {
             Some((_, t)) => t.data.clone(),
             None => (0..dh / 2).map(|i| 1.0 / dmath::powf(10_000.0, (2 * i) as f32 / dh as f32)).collect(),
         };
-        // every attention rotates `dh / 2` pairs from the shared table (an empty stored table
-        // would be indexed past its end)
-        let attns = blocks.iter().filter_map(|b| b.partial.as_ref()).flat_map(|p| [&p.attn_f, &p.attn_t]);
-        if attns.chain(layers.iter().map(|l| &l.0)).any(|a| freqs.len() < a.dh / 2) {
-            return Err("the rotary embedding has fewer frequencies than an attention head needs".into());
+        // Every attention rotates `dh / 2` pairs, one row of the shared table per position, and
+        // the table's rows are `freqs.len()` long: the official model has one head size, and
+        // any other length would read the wrong row (or, if shorter, past the table's end).
+        if attns.iter().any(|a| freqs.len() * 2 != a.dh) {
+            return Err("the rotary embedding does not match the attention head size".into());
         }
         let sum_head = w.header["hparams"]["sum_head"].as_bool().unwrap_or(true);
         Ok(BeatThis {
@@ -524,7 +590,7 @@ impl BeatThis {
             }
         }
         if w != self.proj.inp {
-            // A spectrogram the model was not built for; nothing sensible to return.
+            // Checked when the model is built; kept so a mismatch can never read past a row.
             return (vec![-1000.0; t], vec![-1000.0; t]);
         }
         let mut h = self.proj.apply(&flat, t);

@@ -3,6 +3,7 @@
 
     python3 -I tools/nn/convert_beat_this.py small0.ckpt small0.mpnn [--pin]
     python3 -I tools/nn/convert_beat_this.py --self-test some.mpnn
+    python3 -I tools/nn/convert_beat_this.py --bounds-test
 
 The checkpoint is a PyTorch zip (data.pkl plus raw tensor storages). It is read with a
 restricted unpickler that knows only the handful of names a tensor checkpoint needs; any
@@ -15,7 +16,11 @@ It prints the file's SHA-256. With --pin it also writes that hash into
 crates/mpe-beat/src/nn/weights.rs (PINNED_SHA256), so the build trusts this file only.
 
 --self-test writes a checkpoint in PyTorch's layout from an existing .mpnn (without torch),
-converts it back and checks that every tensor round-trips.
+converts it back and checks that every tensor round-trips; it then runs --bounds-test.
+
+--bounds-test writes checkpoints whose tensor metadata (offset, size, strides) addresses
+elements outside the tensor's storage and checks that each is refused, and that edge cases
+inside the storage (empty tensors, zero strides, transposed views) still load.
 """
 
 import collections
@@ -53,11 +58,57 @@ class _StorageType:
         self.name = name
 
 
+class CheckpointError(ValueError):
+    """A checkpoint the converter refuses."""
+
+
+def _whole(v, what):
+    if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
+        raise CheckpointError(f"tensor {what} {v!r} is not a whole number")
+    return int(v)
+
+
+def tensor_layout(offset, size, stride, n):
+    """Checks a tensor's metadata against its storage of `n` elements and returns it as ints.
+
+    as_strided builds whatever view it is asked for without looking at the allocation behind
+    it, and copying that view reads it, so every element the offset, size and strides address
+    must lie inside the storage before a view is made: the lowest is `offset` (strides are
+    not negative) and the highest `offset + sum((size - 1) * stride)`.
+    """
+    try:
+        size, stride = tuple(size), tuple(stride)
+    except TypeError:
+        raise CheckpointError("tensor size or stride is not a sequence") from None
+    offset = _whole(offset, "offset")
+    size = tuple(_whole(v, "size") for v in size)
+    stride = tuple(_whole(v, "stride") for v in stride)
+    if len(size) != len(stride):
+        raise CheckpointError(f"tensor size {size} and stride {stride} differ in length")
+    if offset < 0 or any(v < 0 for v in size) or any(v < 0 for v in stride):
+        raise CheckpointError(f"negative tensor offset, size or stride (offset {offset}, size {size}, stride {stride})")
+    if 0 in size:
+        # addresses nothing; the offset may point just past the end, as torch allows
+        if offset > n:
+            raise CheckpointError(f"tensor offset {offset} lies past its storage of {n} elements")
+        return offset, size, stride
+    hi = offset + sum((d - 1) * st for d, st in zip(size, stride))
+    if hi >= n:
+        raise CheckpointError(f"tensor (offset {offset}, size {size}, stride {stride}) addresses elements "
+                              f"{offset} to {hi}, outside its storage of {n} elements")
+    # a dimension of size 1 never steps, so its stride (possibly huge) is not used
+    return offset, size, tuple(0 if d == 1 else st for d, st in zip(size, stride))
+
+
 def _rebuild_tensor_v2(storage, offset, size, stride, *rest):
-    arr, = storage
-    size, stride = tuple(size), tuple(stride)
+    arr = storage[0] if isinstance(storage, tuple) and len(storage) == 1 else None
+    if not isinstance(arr, np.ndarray) or arr.ndim != 1:
+        raise CheckpointError("a tensor without a storage")
+    offset, size, stride = tensor_layout(offset, size, stride, arr.size)
     if not size:
-        return arr[offset].copy()
+        return np.array(arr[offset])  # a 0-d array, not a numpy scalar
+    if 0 in size:
+        return np.zeros(size, dtype=arr.dtype)
     item = arr.itemsize
     view = np.lib.stride_tricks.as_strided(arr[offset:], shape=size, strides=tuple(s * item for s in stride))
     return np.array(view)
@@ -178,7 +229,10 @@ def pin(sha):
 
 
 def convert(src, dst, do_pin):
-    ckpt = read_checkpoint(src)
+    try:
+        ckpt = read_checkpoint(src)
+    except CheckpointError as e:
+        raise SystemExit(f"{src}: {e}") from None
     t = model_tensors(ckpt)
     data = write_mpnn(Path(src).stem, plain_hparams(ckpt), t)
     Path(dst).write_bytes(data)
@@ -189,12 +243,15 @@ def convert(src, dst, do_pin):
         pin(sha)
 
 
-def self_test(mpnn):
-    """Write a checkpoint in torch.save's layout (no torch needed) and convert it back."""
-    import tempfile
+def write_torch_checkpoint(path, entries, hparams):
+    """Writes a checkpoint in torch.save's zip layout without torch.
+
+    `entries` maps state_dict keys to `(storage, offset, size, stride)`: the storage is a 1-D
+    float32 or int64 array, written as its own record, and the rest is the tensor metadata
+    as torch pickles it (not checked here, so tests can write malformed layouts).
+    """
     import types
 
-    head, tensors = read_mpnn(mpnn)
     torch = types.ModuleType("torch")
     utils = types.ModuleType("torch._utils")
 
@@ -211,28 +268,22 @@ def self_test(mpnn):
                          (_rebuild_tensor_v2, "torch._utils", "_rebuild_tensor_v2")):
         obj.__module__, obj.__qualname__ = mod, nm
     torch.FloatStorage, torch.LongStorage, utils._rebuild_tensor_v2 = FloatStorage, LongStorage, _rebuild_tensor_v2
-    saved = {k: sys.modules.get(k) for k in ("torch", "torch._utils")}
-    sys.modules["torch"], sys.modules["torch._utils"] = torch, utils
+    kinds = {np.dtype(np.float32): FloatStorage, np.dtype(np.int64): LongStorage}
     storages = {}
-
-    class T:
-        def __init__(self, arr, kind):
-            self.arr, self.kind = arr, kind
-
-        def __reduce__(self):
-            key = str(len(storages))
-            storages[key] = self.arr
-            st = _Store(key, self.kind, self.arr.size)
-            # a transposed view checks stride handling: store Wᵀ contiguous, read back W
-            if self.arr.ndim == 2:
-                storages[key] = np.ascontiguousarray(self.arr.T)
-                return (_rebuild_tensor_v2, (st, 0, self.arr.shape, (1, self.arr.shape[0]), False, collections.OrderedDict()))
-            stride = tuple(int(s // self.arr.itemsize) for s in np.ascontiguousarray(self.arr).strides)
-            return (_rebuild_tensor_v2, (st, 0, self.arr.shape, stride, False, collections.OrderedDict()))
 
     class _Store:
         def __init__(self, key, kind, n):
             self.key, self.kind, self.n = key, kind, n
+
+    class T:
+        def __init__(self, storage, offset, size, stride):
+            self.storage, self.offset, self.size, self.stride = storage, offset, size, stride
+
+        def __reduce__(self):
+            key = str(len(storages))
+            storages[key] = self.storage
+            st = _Store(key, kinds[self.storage.dtype], self.storage.size)
+            return (_rebuild_tensor_v2, (st, self.offset, self.size, self.stride, False, collections.OrderedDict()))
 
     class P(pickle.Pickler):
         def persistent_id(self, obj):
@@ -240,39 +291,124 @@ def self_test(mpnn):
                 return ("storage", obj.kind, obj.key, "cpu", obj.n)
             return None
 
-    sd = collections.OrderedDict()
-    for k, v in tensors.items():
-        sd["model._orig_mod." + k] = T(np.array(v, dtype=np.float32), FloatStorage)
-        if k.endswith("running_var"):
-            sd["model._orig_mod." + k[: -len("running_var")] + "num_batches_tracked"] = T(np.array(7, dtype=np.int64), LongStorage)
-    sd["loss.pos_weight"] = T(np.ones(2, dtype=np.float32), FloatStorage)
-    ckpt = {"state_dict": sd, "hyper_parameters": dict(head.get("hparams") or {}), "epoch": 3}
+    sd = collections.OrderedDict((k, T(*v)) for k, v in entries.items())
+    ckpt = {"state_dict": sd, "hyper_parameters": dict(hparams or {}), "epoch": 3}
     buf = io.BytesIO()
-    P(buf, protocol=2).dump(ckpt)
-    for k, v in saved.items():
-        if v is None:
-            sys.modules.pop(k, None)
-        else:
-            sys.modules[k] = v
+    saved = {k: sys.modules.get(k) for k in ("torch", "torch._utils")}
+    sys.modules["torch"], sys.modules["torch._utils"] = torch, utils
+    try:
+        P(buf, protocol=2).dump(ckpt)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("x/data.pkl", buf.getvalue())
+        for key, arr in storages.items():
+            z.writestr(f"x/data/{key}", np.ascontiguousarray(arr).astype(arr.dtype.newbyteorder("<")).tobytes())
+
+
+def _as_saved(arr):
+    """`(storage, offset, size, stride)` for an array as torch.save would store it."""
+    # a transposed view checks stride handling: store Wᵀ contiguous, read back W
+    if arr.ndim == 2:
+        return np.ascontiguousarray(arr.T).reshape(-1), 0, arr.shape, (1, arr.shape[0])
+    # (np.ascontiguousarray makes a 0-d array 1-D; torch stores a scalar with no strides)
+    c = np.ascontiguousarray(arr) if arr.ndim else arr
+    return c.reshape(-1), 0, arr.shape, tuple(int(s // arr.itemsize) for s in c.strides)
+
+
+def self_test(mpnn):
+    """Write a checkpoint in torch.save's layout (no torch needed) and convert it back."""
+    import tempfile
+
+    head, tensors = read_mpnn(mpnn)
+    entries = collections.OrderedDict()
+    for k, v in tensors.items():
+        entries["model._orig_mod." + k] = _as_saved(np.array(v, dtype=np.float32))
+        if k.endswith("running_var"):
+            entries["model._orig_mod." + k[: -len("running_var")] + "num_batches_tracked"] = \
+                _as_saved(np.array(7, dtype=np.int64))
+    entries["loss.pos_weight"] = _as_saved(np.ones(2, dtype=np.float32))
     with tempfile.TemporaryDirectory() as d:
         ck = Path(d) / "x.ckpt"
-        with zipfile.ZipFile(ck, "w") as z:
-            z.writestr("x/data.pkl", buf.getvalue())
-            for key, arr in storages.items():
-                z.writestr(f"x/data/{key}", np.ascontiguousarray(arr).astype(arr.dtype.newbyteorder("<")).tobytes())
+        write_torch_checkpoint(ck, entries, head.get("hparams"))
         back = model_tensors(read_checkpoint(ck))
     if sorted(back) != sorted(tensors):
         raise SystemExit("self-test FAIL: tensor names differ")
     for k, v in tensors.items():
         if back[k].shape != v.shape or not np.array_equal(back[k], v):
             raise SystemExit(f"self-test FAIL: {k}")
-    print(f"self-test ok: {len(back)} tensors round-trip through a torch-layout checkpoint")
+    refused = bounds_test(quiet=True)
+    print(f"self-test ok: {len(back)} tensors round-trip through a torch-layout checkpoint; "
+          f"{refused} out-of-storage layouts refused")
+
+
+def bounds_test(quiet=False):
+    """Tensor metadata that addresses elements outside its storage is refused before any view
+    is made; layouts inside the storage still load."""
+    import tempfile
+
+    f32 = lambda n: np.arange(n, dtype=np.float32)  # noqa: E731
+    bad = [
+        ("past the end", f32(1), 0, (2,), (1,)),
+        ("offset at the end", f32(4), 4, (1,), (1,)),
+        ("offset past the end of a scalar", f32(4), 4, (), ()),
+        ("2-D, last row past the end", f32(6), 1, (2, 3), (3, 1)),
+        ("transposed, last column past the end", f32(6), 0, (3, 2), (1, 4)),
+        ("stride steps past the end", f32(8), 0, (3,), (4,)),
+        ("huge stride", f32(8), 0, (2,), (1 << 62,)),
+        ("negative offset", f32(4), -1, (1,), (1,)),
+        ("negative offset of a scalar", f32(4), -1, (), ()),
+        ("negative stride", f32(4), 3, (2,), (-1,)),
+        ("negative size", f32(4), 0, (-1,), (1,)),
+        ("size and stride differ in length", f32(4), 0, (2, 2), (1,)),
+        ("non-integer stride", f32(4), 0, (2,), (1.5,)),
+        ("empty tensor offset past the end", f32(2), 3, (0, 2), (2, 1)),
+    ]
+    good = [
+        ("exact fit", f32(6), 0, (2, 3), (3, 1), f32(6).reshape(2, 3)),
+        ("transposed", f32(6), 0, (3, 2), (1, 3), f32(6).reshape(2, 3).T),
+        ("offset to the last element", f32(6), 5, (1,), (1,), f32(6)[5:]),
+        ("scalar", f32(3), 2, (), (), np.array(2, dtype=np.float32)),
+        ("zero stride", f32(1), 0, (3,), (0,), np.zeros(3, dtype=np.float32)),
+        ("size 1 with a huge stride", f32(2), 1, (1, 1), (1 << 62, 1), np.ones((1, 1), dtype=np.float32)),
+        ("empty", f32(0), 0, (0, 3), (3, 1), np.zeros((0, 3), dtype=np.float32)),
+    ]
+    stem = np.zeros((2, 1, 4, 3), dtype=np.float32)
+    with tempfile.TemporaryDirectory() as d:
+        def load(name, layout):
+            ck = Path(d) / "t.ckpt"
+            entries = collections.OrderedDict([("model.frontend.stem.conv2d.weight", _as_saved(stem)),
+                                               ("model.frontend.probe", layout)])
+            write_torch_checkpoint(ck, entries, {})
+            return model_tensors(read_checkpoint(ck))["frontend.probe"]
+
+        for name, storage, off, size, stride in bad:
+            try:
+                load(name, (storage, off, size, stride))
+            except CheckpointError as e:
+                if not quiet:
+                    print(f"refused ({name}): {e}")
+                continue
+            raise SystemExit(f"bounds-test FAIL: {name} was accepted")
+        for name, storage, off, size, stride, want in good:
+            got = load(name, (storage, off, size, stride))
+            if got.shape != np.shape(want) or not np.array_equal(got, want):
+                raise SystemExit(f"bounds-test FAIL: {name} read {got!r}, not {want!r}")
+    if not quiet:
+        print(f"bounds-test ok: {len(bad)} out-of-storage layouts refused, {len(good)} in-storage layouts read")
+    return len(bad)
 
 
 def main():
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == "--self-test":
         return self_test(a[1])
+    if a == ["--bounds-test"]:
+        return bounds_test()
     if len(a) in (2, 3) and (len(a) == 2 or a[2] == "--pin"):
         return convert(a[0], a[1], len(a) == 3)
     raise SystemExit(__doc__)

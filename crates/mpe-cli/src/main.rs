@@ -603,4 +603,41 @@ mod tests {
         assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
         assert_eq!(r.value.expect("classic result").artifact["tier"], "classic");
     }
+
+    /// An unpinned file whose stem takes two input channels (`[16, 2, 4, 3]`, with matching
+    /// data) used to load and then index past the one-channel spectrogram on the first
+    /// non-silent audio, ending `analyze`; it is now refused at load, with the classic result.
+    #[test]
+    fn mismatched_stem_channels_are_refused_with_the_classic_fallback() {
+        let shape = mpe_beat::nn::weights::Shape { stem_dim: 16, head_dim: 16, transformer_dim: 64, n_layers: 1 };
+        let w = mpe_beat::nn::Weights::parse(&mpe_beat::nn::weights::random("tiny", shape, 1)).unwrap();
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| match n.as_str() {
+                "frontend.stem.conv2d.weight" => (n.clone(), vec![16, 2, 4, 3], vec![0.1; 16 * 2 * 4 * 3]),
+                _ => (n.clone(), t.shape.clone(), t.data.clone()),
+            })
+            .collect();
+        let bytes = mpe_beat::nn::Weights::write("two-channel stem", w.header["hparams"].clone(), &tensors);
+        assert!(mpe_beat::nn::Weights::parse(&bytes).is_ok(), "the file itself parses");
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-stem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("stem.mpnn");
+        std::fs::write(&p, &bytes).unwrap();
+        let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(model.is_none());
+        assert!(refused.is_some_and(|w| w.contains("input channels")));
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let classic = mpe_beat::analyze_beats(&a, &mpe_beat::BeatParams { tier: mpe_beat::Tier::Classic });
+        let want = serde_json::to_value(&classic.value.unwrap().artifact).unwrap();
+        let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
+        let got = serde_json::to_value(&r.value.expect("classic result").artifact).unwrap();
+        assert_eq!(got["tier"], "classic");
+        for k in ["beats", "downbeats", "onsets", "tempo_bpm_milli"] {
+            assert_eq!(got[k], want[k], "{k}");
+        }
+    }
 }
