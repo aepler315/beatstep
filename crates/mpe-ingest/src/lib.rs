@@ -110,6 +110,23 @@ pub fn ingest_pcm(file_bytes: &[u8], rate: u32, channels: usize, interleaved: Ve
     finish(pcm, file_sha256(file_bytes), file_bytes.len() as u64, extra, diags)
 }
 
+/// True when a peak in dBFS ×100 counts as silent (05 sec 2.5: below `SILENT_DBFS`).
+pub fn is_silent_peak_x100(peak_x100: i64) -> bool {
+    peak_x100 < (SILENT_DBFS * 100.0) as i64
+}
+
+/// True when the canonical signal is silent by the same test ingest uses for `ING_SILENT`.
+pub fn is_silent(canon: &[f32]) -> bool {
+    let mut peak = 0.0f64;
+    for &v in canon {
+        let a = (v as f64).abs();
+        if a > peak {
+            peak = a;
+        }
+    }
+    is_silent_peak_x100(db_x100(peak))
+}
+
 fn db_x100(v: f64) -> i64 {
     if v <= 0.0 {
         return -20000;
@@ -177,7 +194,7 @@ fn finish(pcm: SourcePcm, sha: String, file_bytes: u64, extra: Value, mut diags:
     }
     let rms = if canon.is_empty() { 0.0 } else { dmath::sqrt(sq / canon.len() as f64) };
     let peak_x100 = db_x100(peak);
-    if peak_x100 < (SILENT_DBFS * 100.0) as i64 {
+    if is_silent_peak_x100(peak_x100) {
         diags.push(Diag::warning("ING_SILENT", "This file is silent, so the level will be free play."));
     }
 
