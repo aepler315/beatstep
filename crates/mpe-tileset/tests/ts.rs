@@ -955,6 +955,54 @@ fn autotile_variants_without_art_fall_back_to_the_base_tile() {
 }
 
 #[test]
+fn filled_roles_do_not_replace_the_packages_own_autotile_groups() {
+    // the solid art is missing, and the hazard uses a group named like the default ground's
+    // copy: filling the solid role must not overwrite it, or hazards would draw as ground
+    let g = grid(&["........", "..^^.^..", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let mut m = minimal();
+    m["atlases"].as_array_mut().unwrap().push(json!({"file": "broken.png"}));
+    m["tiles"][0]["atlas"] = json!(1);
+    let group = format!("{}ground", mpe_tileset::Tileset::FILL_PREFIX);
+    m["tiles"][1]["autotile"] = json!(group);
+    let mut map = serde_json::Map::new();
+    for mask in 0..16 {
+        map.insert(mask.to_string(), json!("spikes"));
+    }
+    m["autotile"] = json!({ group.clone(): {"mode": "bitmask4", "map": map} });
+    // a tile named like a copied default tile keeps its own art as well
+    m["tiles"].as_array_mut().unwrap().push(
+        json!({"key": format!("{}ground", mpe_tileset::Tileset::FILL_PREFIX), "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16]}),
+    );
+    let bytes = package(&m, &[("broken.png", b"not a png".to_vec())]);
+    let mut ts = load(&bytes).value.unwrap();
+    let own = ts.autotile[&group].clone();
+    let roles = ts.fill_missing_roles(&load(&default_pkg()).value.unwrap());
+    assert!(roles.contains(&mpe_tileset::Role::Solid), "{roles:?}");
+    assert_eq!(ts.autotile[&group].map, own.map, "the package's group is kept");
+    let mut keys: Vec<&str> = ts.tiles.iter().map(|t| t.key.as_str()).collect();
+    keys.sort();
+    let n = keys.len();
+    keys.dedup();
+    assert_eq!(keys.len(), n, "tile keys stay unique");
+    let s = mpe_tileset::skin::skin_package(&lv, &bytes, &default_pkg()).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+    for i in [8 + 2, 8 + 3, 8 + 5] {
+        assert_eq!(pal[col[i] as usize], "spikes", "cell {i}");
+    }
+    for i in 0..8 {
+        let k = &pal[col[i] as usize];
+        let t = ts.tile(k).unwrap();
+        assert!(t.role == mpe_tileset::Role::Solid && ts.drawable(t), "cell {i}: {k}");
+    }
+}
+
+#[test]
 fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     // an accepted block: terminal fall clamps to 1 unit/tick and run speed to its cap, so the full
     // jump is airborne about 655 million ticks and air × run speed × 1000 passed i64::MAX
