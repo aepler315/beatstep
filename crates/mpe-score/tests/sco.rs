@@ -258,6 +258,29 @@ fn sco06_drops_and_free_play_not_judged() {
     }
 }
 
+/// 12 sec 3: a section whose last zone is a free region keeps its other actions judged.
+#[test]
+fn sco06b_free_zone_at_a_section_end_leaves_the_rest_judged() {
+    let f = fx(3);
+    let mut level = f.level.clone();
+    let zones = level["zones"].as_array_mut().unwrap();
+    let k = zones.iter().position(|z| z["section"] == 1).unwrap();
+    let tx1 = zones[k]["tx1"].as_i64().unwrap();
+    zones[k]["tx1"] = (tx1 - 1).into();
+    let mut free = zones[k].clone();
+    free["tx0"] = (tx1 - 1).into();
+    free["tx1"] = tx1.into();
+    free["free_play"] = true.into();
+    zones.insert(k + 1, free);
+    let l = Level::from_json(&level).unwrap();
+    let judged: Vec<usize> = (0..l.actions.len())
+        .filter(|&i| l.actions[i].section == 1 && l.actions[i].jump && level["actions"][i].get("subdivision").is_some())
+        .collect();
+    assert!(!judged.is_empty());
+    assert!(judged.iter().all(|&i| l.actions[i].judged), "section 1's judged jumps stay judged");
+    assert_eq!(l.section_free[1], false);
+}
+
 #[test]
 fn sco08_tap_test() {
     let c = clicks(1_000_000);

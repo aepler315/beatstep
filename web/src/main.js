@@ -23,6 +23,9 @@ const state = {
   stopSession: null, // ends the running play session (loop, controls, audio)
 };
 
+// Bumped whenever the song's beats are replaced: a level built from older beats is dropped.
+let songRev = 0;
+
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let nextId = 1;
 const pending = new Map();
@@ -83,6 +86,8 @@ $('file').addEventListener('change', async (e) => {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
+    songRev += 1;
+    $('play').disabled = true; // a level for the previous song may have come back meanwhile
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
@@ -97,7 +102,11 @@ async function generate() {
   if (!state.song) return;
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
+  const rev = songRev;
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
+  // built from beats that are no longer the song's (a new song was analysed while it was out):
+  // its terrain would not match the beats and audio played
+  if (rev !== songRev) return;
   const out = JSON.parse(r.out);
   if (!out.level) {
     status(`No level: ${JSON.stringify(out.diagnostics)}`);
