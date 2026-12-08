@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/score-report.schema.json",
+  "title": "ScoreReport",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.score/1"
+    },
+    "level_key": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "judgments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "action",
+          "grade",
+          "error_us"
+        ],
+        "properties": {
+          "action": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "beat_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "grade": {
+            "enum": [
+              "perfect",
+              "great",
+              "good",
+              "off",
+              "missed"
+            ]
+          },
+          "error_us": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "perfect": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "great": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "good": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "off": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_combo": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pace_permille": {
+      "$ref": "common.schema.json#/$defs/permille"
+    },
+    "accuracy_permille": {
+      "$ref": "common.schema.json#/$defs/permille"
+    },
+    "grade": {
+      "enum": [
+        "S",
+        "A",
+        "B",
+        "C",
+        "D"
+      ]
+    },
+    "deaths": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cleared": {
+      "type": "boolean"
+    },
+    "assist": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "level_key",
+    "judgments",
+    "score",
+    "accuracy_permille",
+    "grade",
+    "cleared"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/match.schema.json",
+  "title": "MatchResult",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.match/1"
+    },
+    "matched": {
+      "type": "boolean"
+    },
+    "candidate": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "second_score": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "offset_samples": {
+      "type": "integer"
+    },
+    "speed_ppm": {
+      "type": "integer",
+      "minimum": -200000,
+      "maximum": 200000
+    },
+    "confidence": {
+      "$ref": "common.schema.json#/$defs/permille"
+    }
+  },
+  "required": [
+    "schema",
+    "matched",
+    "score",
+    "offset_samples",
+    "speed_ppm",
+    "confidence"
+  ],
+  "additionalProperties": true
+}

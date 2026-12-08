@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/verify-report.schema.json",
+  "title": "VerifyReport",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.verify/1"
+    },
+    "level_key": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "golden": {
+      "type": "object",
+      "required": [
+        "reached_goal",
+        "takeoffs_on_tick",
+        "actions"
+      ],
+      "properties": {
+        "reached_goal": {
+          "type": "boolean"
+        },
+        "death_tick": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/tick"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "takeoffs_on_tick": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trace_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "forgiveness": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "description": "[action_index, early_ok_ticks, late_ok_ticks]"
+    },
+    "softlock_free": {
+      "type": "boolean"
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "action": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "level_key",
+    "passed",
+    "golden",
+    "forgiveness",
+    "softlock_free"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/level.schema.json",
+  "title": "Level",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.level/1"
+    },
+    "level_key": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "gen_version": {
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "inputs": {
+      "type": "object",
+      "required": [
+        "beats_id",
+        "structure_id",
+        "physics_id",
+        "rules_id",
+        "params"
+      ],
+      "properties": {
+        "beats_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "structure_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "override_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "physics_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "rules_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "params": {
+          "$ref": "gen-params.schema.json"
+        },
+        "alignment_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Version alignment used for live-version motif transfer (10 sec 7)"
+        },
+        "reference_level_key": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Studio level whose motifs were transferred (10 sec 7)"
+        }
+      }
+    },
+    "grid": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "origin_ty",
+        "rle"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "origin_ty": {
+          "type": "integer"
+        },
+        "rle": {
+          "$ref": "common.schema.json#/$defs/base64"
+        }
+      }
+    },
+    "spawn": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "$ref": "common.schema.json#/$defs/units"
+        },
+        "y": {
+          "$ref": "common.schema.json#/$defs/units"
+        }
+      }
+    },
+    "start_tick": {
+      "$ref": "common.schema.json#/$defs/tick"
+    },
+    "goal": {
+      "type": "object",
+      "required": [
+        "tx",
+        "ty"
+      ],
+      "properties": {
+        "tx": {
+          "type": "integer"
+        },
+        "ty": {
+          "type": "integer"
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "beat_index",
+          "tick",
+          "kind",
+          "hold_ticks",
+          "takeoff_x",
+          "land_tick",
+          "land_ty",
+          "window_early_ticks",
+          "window_late_ticks"
+        ],
+        "properties": {
+          "beat_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "subdivision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4
+          },
+          "tick": {
+            "$ref": "common.schema.json#/$defs/tick"
+          },
+          "kind": {
+            "enum": [
+              "jump",
+              "air_jump",
+              "drop"
+            ]
+          },
+          "hold_ticks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4800
+          },
+          "takeoff_x": {
+            "$ref": "common.schema.json#/$defs/units"
+          },
+          "land_tick": {
+            "$ref": "common.schema.json#/$defs/tick"
+          },
+          "land_ty": {
+            "type": "integer"
+          },
+          "window_early_ticks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4800
+          },
+          "window_late_ticks": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4800
+          },
+          "section": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "motif_slot": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "collectibles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "sample"
+        ],
+        "properties": {
+          "x": {
+            "$ref": "common.schema.json#/$defs/units"
+          },
+          "y": {
+            "$ref": "common.schema.json#/$defs/units"
+          },
+          "sample": {
+            "$ref": "common.schema.json#/$defs/sample"
+          }
+        }
+      }
+    },
+    "checkpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tx",
+          "ty",
+          "sample",
+          "section"
+        ],
+        "properties": {
+          "tx": {
+            "type": "integer"
+          },
+          "ty": {
+            "type": "integer"
+          },
+          "sample": {
+            "$ref": "common.schema.json#/$defs/sample"
+          },
+          "section": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "zones": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tx0",
+          "tx1",
+          "section",
+          "label",
+          "intensity"
+        ],
+        "properties": {
+          "tx0": {
+            "type": "integer"
+          },
+          "tx1": {
+            "type": "integer"
+          },
+          "section": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string"
+          },
+          "intensity": {
+            "$ref": "common.schema.json#/$defs/permille"
+          },
+          "free_play": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "diagnostics": {
+      "$ref": "common.schema.json#/$defs/diagnostics"
+    },
+    "plan_key": {
+      "$ref": "common.schema.json#/$defs/id",
+      "description": "Seed root for the physics-independent plan (01 sec 3)"
+    }
+  },
+  "required": [
+    "schema",
+    "level_key",
+    "gen_version",
+    "inputs",
+    "grid",
+    "spawn",
+    "start_tick",
+    "goal",
+    "actions",
+    "checkpoints",
+    "zones"
+  ],
+  "additionalProperties": true
+}

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/tile-rules.schema.json",
+  "title": "TileRules",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.tile-rules/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "physics_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "allow_oneway": {
+      "type": "boolean"
+    },
+    "allow_hazards": {
+      "type": "boolean"
+    },
+    "platform_min_tiles": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "max_rise_tiles": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "max_drop_tiles": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "band_tiles": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 256
+    }
+  },
+  "required": [
+    "schema",
+    "physics_id",
+    "allow_oneway",
+    "allow_hazards",
+    "platform_min_tiles",
+    "max_rise_tiles",
+    "max_drop_tiles",
+    "band_tiles"
+  ],
+  "additionalProperties": true
+}

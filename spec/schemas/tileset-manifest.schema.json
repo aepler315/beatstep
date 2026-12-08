@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/tileset-manifest.schema.json",
+  "title": "TilesetManifest",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.tileset/1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "version": {
+      "type": "string"
+    },
+    "authors": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "license": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "homepage": {
+      "type": "string"
+    },
+    "tile_px": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 256
+    },
+    "atlases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "sha256": {
+            "$ref": "common.schema.json#/$defs/id"
+          }
+        }
+      }
+    },
+    "tiles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "role"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9_.-]{1,64}$"
+          },
+          "role": {
+            "enum": [
+              "solid",
+              "oneway",
+              "hazard",
+              "decor",
+              "background",
+              "collectible",
+              "checkpoint",
+              "goal",
+              "player"
+            ]
+          },
+          "atlas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rect": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16384
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "[x, y, w, h] in atlas pixels"
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 16384
+              },
+              "minItems": 4,
+              "maxItems": 4,
+              "description": "[x, y, w, h] in atlas pixels"
+            }
+          },
+          "anim": {
+            "enum": [
+              "none",
+              "beat",
+              "half_beat",
+              "bar",
+              "fps"
+            ]
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60
+          },
+          "autotile": {
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "anchor": {
+            "enum": [
+              "on_ground",
+              "under_ceiling",
+              "background",
+              "any"
+            ]
+          }
+        }
+      }
+    },
+    "autotile": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "mode",
+          "map"
+        ],
+        "properties": {
+          "mode": {
+            "enum": [
+              "bitmask4",
+              "blob47"
+            ]
+          },
+          "map": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "zones": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_intensity": {
+            "$ref": "common.schema.json#/$defs/permille"
+          },
+          "background": {
+            "type": "string"
+          },
+          "tint": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          }
+        }
+      }
+    },
+    "parallax": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "factor_permille"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "factor_permille": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000
+          },
+          "beat_pulse": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "physics": {
+      "$ref": "physics-spec.schema.json"
+    },
+    "generation": {
+      "type": "object",
+      "properties": {
+        "allow_oneway": {
+          "type": "boolean"
+        },
+        "allow_hazards": {
+          "type": "boolean"
+        },
+        "platform_min_tiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "max_rise_tiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "max_drop_tiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "band_tiles": {
+          "type": "integer",
+          "minimum": 4,
+          "maximum": 256
+        }
+      }
+    },
+    "sfx": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "decor_example": {
+      "type": "object",
+      "required": [
+        "width",
+        "height",
+        "cells"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "cells": {
+          "type": "array",
+          "maxItems": 65536,
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "description": "Row-major grid of tile keys ('' = empty), bottom row first; teaches decor adjacency (11 sec 7)"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "name",
+    "tile_px",
+    "atlases",
+    "tiles"
+  ],
+  "additionalProperties": true
+}

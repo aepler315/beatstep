@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/alignment.schema.json",
+  "title": "AlignmentArtifact",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.alignment/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "kind": {
+      "enum": [
+        "recording",
+        "version"
+      ]
+    },
+    "a_beats_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "b_beats_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "transposition_semitones": {
+      "type": "integer",
+      "minimum": -6,
+      "maximum": 6
+    },
+    "beat_ratio": {
+      "enum": [
+        "1:1",
+        "1:2",
+        "2:1"
+      ]
+    },
+    "bar_pairs": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": -1
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "[a_bar, b_bar]; -1 marks a gap"
+    },
+    "time_map": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "common.schema.json#/$defs/sample"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "monotone anchors [a_sample, b_sample]"
+    },
+    "score": {
+      "$ref": "common.schema.json#/$defs/permille"
+    },
+    "coverage_a": {
+      "$ref": "common.schema.json#/$defs/permille"
+    },
+    "coverage_b": {
+      "$ref": "common.schema.json#/$defs/permille"
+    },
+    "diagnostics": {
+      "$ref": "common.schema.json#/$defs/diagnostics"
+    }
+  },
+  "required": [
+    "schema",
+    "version",
+    "kind",
+    "a_beats_id",
+    "b_beats_id",
+    "beat_ratio",
+    "bar_pairs",
+    "time_map",
+    "score"
+  ],
+  "additionalProperties": true
+}

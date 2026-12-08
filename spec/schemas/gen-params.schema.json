@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/gen-params.schema.json",
+  "title": "GenParams",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.gen-params/1"
+    },
+    "difficulty": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "salt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "collectibles": {
+      "type": "boolean"
+    },
+    "rhythm_hazards": {
+      "type": "boolean"
+    },
+    "end_policy": {
+      "enum": [
+        "loop_last_phrase",
+        "silence",
+        "stop_at_song_end"
+      ]
+    },
+    "forgiveness_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "lethal_pits": {
+      "enum": [
+        "auto",
+        "never",
+        "always"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "difficulty",
+    "salt"
+  ],
+  "additionalProperties": true
+}

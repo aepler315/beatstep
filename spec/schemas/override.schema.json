@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/override.schema.json",
+  "title": "AnalysisOverride",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.override/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "beats_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "ops": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "tempo_double"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "phase"
+            ],
+            "properties": {
+              "op": {
+                "const": "tempo_halve"
+              },
+              "phase": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "beats"
+            ],
+            "properties": {
+              "op": {
+                "const": "shift_downbeat"
+              },
+              "beats": {
+                "type": "integer",
+                "minimum": -15,
+                "maximum": 15
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "meter"
+            ],
+            "properties": {
+              "op": {
+                "const": "set_meter"
+              },
+              "meter": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              },
+              "from_bar": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "samples"
+            ],
+            "properties": {
+              "op": {
+                "const": "nudge_all"
+              },
+              "samples": {
+                "type": "integer",
+                "minimum": -22050,
+                "maximum": 22050
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "section",
+              "bars"
+            ],
+            "properties": {
+              "op": {
+                "const": "move_section_boundary"
+              },
+              "section": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "bars": {
+                "type": "integer",
+                "minimum": -64,
+                "maximum": 64
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "section",
+              "value"
+            ],
+            "properties": {
+              "op": {
+                "const": "set_free_play"
+              },
+              "section": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "value": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "op",
+              "section",
+              "label"
+            ],
+            "properties": {
+              "op": {
+                "const": "relabel"
+              },
+              "section": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "label": {
+                "type": "string",
+                "pattern": "^[A-Z]{1,2}$"
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "beats_id",
+    "ops"
+  ],
+  "additionalProperties": true
+}

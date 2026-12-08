@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/structure.schema.json",
+  "title": "StructureArtifact",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.structure/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "beats_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "bars": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_beat",
+          "meter"
+        ],
+        "properties": {
+          "start_beat": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "meter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16
+          }
+        }
+      }
+    },
+    "phrases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_bar",
+          "bars"
+        ],
+        "properties": {
+          "start_bar": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          }
+        }
+      }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_phrase",
+          "phrases",
+          "label",
+          "label_index",
+          "intensity",
+          "boundary_strength"
+        ],
+        "properties": {
+          "start_phrase": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "phrases": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "label": {
+            "type": "string",
+            "pattern": "^[A-Z]{1,2}$"
+          },
+          "label_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "repeat_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "function_guess": {
+            "enum": [
+              null,
+              "intro",
+              "verse",
+              "chorus",
+              "bridge",
+              "breakdown",
+              "solo",
+              "outro"
+            ]
+          },
+          "intensity": {
+            "$ref": "common.schema.json#/$defs/permille"
+          },
+          "boundary_strength": {
+            "$ref": "common.schema.json#/$defs/permille"
+          },
+          "free_play": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "label_similarity": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "common.schema.json#/$defs/permille"
+        }
+      },
+      "description": "square matrix over label indices"
+    },
+    "diagnostics": {
+      "$ref": "common.schema.json#/$defs/diagnostics"
+    }
+  },
+  "required": [
+    "schema",
+    "beats_id",
+    "version",
+    "bars",
+    "phrases",
+    "sections"
+  ],
+  "additionalProperties": true
+}

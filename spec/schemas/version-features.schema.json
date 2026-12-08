@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/version-features.schema.json",
+  "title": "VersionFeatures",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.version-features/1"
+    },
+    "beats_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "beats": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "chroma": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+      "description": "beats x 12 u8, row-major, L2 normalized then x255"
+    },
+    "timbre": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+      "description": "beats x 12 i8 (MFCC 1..12 z-scored, x32, clamped)"
+    },
+    "energy": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+      "description": "beats x u8"
+    },
+    "tuning_cents": {
+      "type": "integer",
+      "minimum": -50,
+      "maximum": 50
+    },
+    "key_profile": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535
+      },
+      "minItems": 12,
+      "maxItems": 12
+    }
+  },
+  "required": [
+    "schema",
+    "beats_id",
+    "beats",
+    "chroma",
+    "timbre",
+    "energy"
+  ],
+  "additionalProperties": true
+}

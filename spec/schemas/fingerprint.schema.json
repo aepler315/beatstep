@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/fingerprint.schema.json",
+  "title": "FingerprintArtifact",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.fingerprint/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "version": {
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "params": {
+      "type": "object",
+      "required": [
+        "rate",
+        "n_fft",
+        "hop",
+        "fan_out"
+      ],
+      "properties": {
+        "rate": {
+          "const": 11025
+        },
+        "n_fft": {
+          "const": 1024
+        },
+        "hop": {
+          "const": 256
+        },
+        "fan_out": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "peaks_per_second": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      }
+    },
+    "frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "packed": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+      "description": "count records, each u32 LE hash then u32 LE anchor frame, sorted by (hash, frame)"
+    },
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "excerpt only: [start_frame, end_frame) windows kept"
+    },
+    "audio": {
+      "$ref": "common.schema.json#/$defs/audio_ref"
+    },
+    "onset_excerpt": {
+      "$ref": "common.schema.json#/$defs/base64",
+      "description": "excerpt only: u8 onset envelope frames (86.13 fps) inside each window, concatenated in window order"
+    }
+  },
+  "required": [
+    "schema",
+    "version",
+    "params",
+    "frames",
+    "count",
+    "packed"
+  ],
+  "additionalProperties": true
+}

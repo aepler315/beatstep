@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/beats.schema.json",
+  "title": "BeatArtifact",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.beats/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "tier": {
+      "enum": [
+        "classic",
+        "neural"
+      ]
+    },
+    "versions": {
+      "type": "object",
+      "required": [
+        "ingest",
+        "beat"
+      ],
+      "properties": {
+        "ingest": {
+          "$ref": "common.schema.json#/$defs/version"
+        },
+        "beat": {
+          "$ref": "common.schema.json#/$defs/version"
+        }
+      }
+    },
+    "params_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "audio": {
+      "$ref": "common.schema.json#/$defs/audio_ref"
+    },
+    "tempo_bpm_milli": {
+      "type": "integer",
+      "minimum": 20000,
+      "maximum": 400000
+    },
+    "tempo_candidates": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "maxItems": 8,
+      "description": "[bpm_milli, weight_permille]"
+    },
+    "beats": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/sample"
+      }
+    },
+    "beat_confidence": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/permille"
+      }
+    },
+    "beat_intensity": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/permille"
+      }
+    },
+    "downbeats": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "onsets": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 2,
+        "maxItems": 2
+      },
+      "description": "[sample, strength_permille]"
+    },
+    "free_regions": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "common.schema.json#/$defs/sample"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "quality": {
+      "type": "object",
+      "properties": {
+        "mean_confidence": {
+          "$ref": "common.schema.json#/$defs/permille"
+        },
+        "tempo_cv_permille": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "half_double_ambiguity": {
+          "$ref": "common.schema.json#/$defs/permille"
+        }
+      }
+    },
+    "diagnostics": {
+      "$ref": "common.schema.json#/$defs/diagnostics"
+    }
+  },
+  "required": [
+    "schema",
+    "tier",
+    "versions",
+    "audio",
+    "tempo_bpm_milli",
+    "beats",
+    "beat_confidence",
+    "beat_intensity",
+    "downbeats",
+    "onsets",
+    "free_regions"
+  ],
+  "additionalProperties": true
+}

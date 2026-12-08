@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/replay.schema.json",
+  "title": "Replay",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.replay/1"
+    },
+    "level_key": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "calibration": {
+      "$ref": "calibration.schema.json"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minItems": 3,
+        "maxItems": 3
+      },
+      "description": "[tick, sub_tick_us_0_4166, button_state_bits] sorted"
+    },
+    "start_tick": {
+      "$ref": "common.schema.json#/$defs/tick"
+    },
+    "engine_version": {
+      "$ref": "common.schema.json#/$defs/version"
+    }
+  },
+  "required": [
+    "schema",
+    "level_key",
+    "calibration",
+    "events",
+    "engine_version"
+  ],
+  "additionalProperties": true
+}

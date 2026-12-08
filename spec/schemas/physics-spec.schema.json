@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/physics-spec.schema.json",
+  "title": "PhysicsSpec (authored)",
+  "type": "object",
+  "properties": {
+    "run_speed_tps": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "ground_accel_tps2": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "ground_decel_tps2": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "air_accel_tps2": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "gravity_up_tps2": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "gravity_down_tps2": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "gravity_release_mult": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "jump_height_tiles": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "max_fall_tps": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "coyote_ms": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "jump_buffer_ms": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "hitbox_w_tiles": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "hitbox_h_tiles": {
+      "$ref": "common.schema.json#/$defs/decimal"
+    },
+    "schema": {
+      "const": "mpe.physics-spec/1"
+    },
+    "air_jumps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    }
+  },
+  "required": [
+    "run_speed_tps",
+    "ground_accel_tps2",
+    "ground_decel_tps2",
+    "air_accel_tps2",
+    "gravity_up_tps2",
+    "gravity_down_tps2",
+    "gravity_release_mult",
+    "jump_height_tiles",
+    "max_fall_tps",
+    "coyote_ms",
+    "jump_buffer_ms",
+    "hitbox_w_tiles",
+    "hitbox_h_tiles",
+    "air_jumps"
+  ],
+  "additionalProperties": true
+}

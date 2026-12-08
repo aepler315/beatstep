@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/physics-profile.schema.json",
+  "title": "PhysicsProfile (normalized)",
+  "type": "object",
+  "properties": {
+    "run_speed": {
+      "type": "integer"
+    },
+    "ground_accel": {
+      "type": "integer"
+    },
+    "ground_decel": {
+      "type": "integer"
+    },
+    "air_accel": {
+      "type": "integer"
+    },
+    "gravity_up": {
+      "type": "integer"
+    },
+    "gravity_down": {
+      "type": "integer"
+    },
+    "gravity_release": {
+      "type": "integer"
+    },
+    "jump_velocity": {
+      "type": "integer"
+    },
+    "max_fall": {
+      "type": "integer"
+    },
+    "hitbox_w": {
+      "type": "integer"
+    },
+    "hitbox_h": {
+      "type": "integer"
+    },
+    "schema": {
+      "const": "mpe.physics/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "units_per_tile": {
+      "const": 65536
+    },
+    "tick_hz": {
+      "const": 240
+    },
+    "coyote_ticks": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2400
+    },
+    "jump_buffer_ticks": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2400
+    },
+    "air_jumps": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8
+    },
+    "normalizer_version": {
+      "$ref": "common.schema.json#/$defs/version"
+    }
+  },
+  "required": [
+    "schema",
+    "units_per_tile",
+    "tick_hz",
+    "run_speed",
+    "ground_accel",
+    "ground_decel",
+    "air_accel",
+    "gravity_up",
+    "gravity_down",
+    "gravity_release",
+    "jump_velocity",
+    "max_fall",
+    "coyote_ticks",
+    "jump_buffer_ticks",
+    "air_jumps",
+    "hitbox_w",
+    "hitbox_h"
+  ],
+  "additionalProperties": true
+}

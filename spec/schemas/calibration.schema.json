@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/calibration.schema.json",
+  "title": "Calibration",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.calibration/1"
+    },
+    "audio_offset_us": {
+      "type": "integer",
+      "minimum": -500000,
+      "maximum": 500000
+    },
+    "visual_offset_us": {
+      "type": "integer",
+      "minimum": -500000,
+      "maximum": 500000
+    },
+    "input_offset_us": {
+      "type": "integer",
+      "minimum": -500000,
+      "maximum": 500000
+    },
+    "method": {
+      "enum": [
+        "default",
+        "tap_test",
+        "manual"
+      ]
+    },
+    "device_label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "audio_offset_us",
+    "visual_offset_us",
+    "input_offset_us"
+  ],
+  "additionalProperties": true
+}

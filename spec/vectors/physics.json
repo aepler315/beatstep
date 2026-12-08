@@ -1,0 +1,128 @@
+{
+ "apex_units_full_hold": 229411,
+ "apex_units_tap": 78151,
+ "beat_jump_solves": {
+  "120": {
+   "beat_ticks": 120,
+   "flight_target": 116,
+   "hold_dy_land": [
+    87,
+    3,
+    116
+   ]
+  },
+  "120_two_beats": {
+   "flight_target": 236,
+   "hold_dy_land": [
+    88,
+    -6,
+    236
+   ]
+  },
+  "150": {
+   "beat_ticks": 96,
+   "flight_target": 92,
+   "hold_dy_land": [
+    62,
+    3,
+    92
+   ]
+  },
+  "150_two_beats": {
+   "flight_target": 188,
+   "hold_dy_land": [
+    88,
+    -2,
+    188
+   ]
+  },
+  "180": {
+   "beat_ticks": 80,
+   "flight_target": 76,
+   "hold_dy_land": [
+    30,
+    2,
+    76
+   ]
+  },
+  "180_two_beats": {
+   "flight_target": 156,
+   "hold_dy_land": [
+    77,
+    0,
+    156
+   ]
+  },
+  "90": {
+   "beat_ticks": 160,
+   "flight_target": 156,
+   "hold_dy_land": [
+    77,
+    0,
+    156
+   ]
+  },
+  "90_two_beats": {
+   "flight_target": 316,
+   "hold_dy_land": [
+    92,
+    -8,
+    263
+   ]
+  }
+ },
+ "default_profile": {
+  "air_accel": 68,
+  "air_jumps": 0,
+  "coyote_ticks": 19,
+  "gravity_down": 82,
+  "gravity_release": 165,
+  "gravity_up": 55,
+  "ground_accel": 137,
+  "ground_decel": 182,
+  "hitbox_h": 98304,
+  "hitbox_w": 49152,
+  "jump_buffer_ticks": 24,
+  "jump_velocity": 5051,
+  "max_fall": 5461,
+  "run_speed": 2185
+ },
+ "default_spec": {
+  "air_accel_tps2": "60",
+  "air_jumps": 0,
+  "coyote_ms": "80",
+  "gravity_down_tps2": "72",
+  "gravity_release_mult": "3",
+  "gravity_up_tps2": "48",
+  "ground_accel_tps2": "120",
+  "ground_decel_tps2": "160",
+  "hitbox_h_tiles": "1.5",
+  "hitbox_w_tiles": "0.75",
+  "jump_buffer_ms": "100",
+  "jump_height_tiles": "3.5",
+  "max_fall_tps": "20",
+  "run_speed_tps": "8"
+ },
+ "full_hold_ticks": 92,
+ "golden_trace": {
+  "final_row": [
+   899,
+   2081237,
+   65536,
+   2185,
+   0,
+   1,
+   0
+  ],
+  "level": "solid (tx,-1) tx=0..19; solid (tx,0) tx=24..60; start x=2 tiles y=0; hold right; jump held ticks 520..611",
+  "takeoff_window_hold92": [
+   490,
+   566,
+   77
+  ],
+  "ticks": 900,
+  "trace_sha256": "bef2d0dc6ab8f00db83e47097d4101bcf54d0850f774f836c414fbd8b8e70b2c"
+ },
+ "landing_tick_same_height_full_hold": 167,
+ "landing_tick_same_height_tap": 74
+}

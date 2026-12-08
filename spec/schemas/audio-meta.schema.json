@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mpe.invalid/schemas/audio-meta.schema.json",
+  "title": "AudioMeta",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "mpe.audio-meta/1"
+    },
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "file_sha256": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "file_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "container": {
+      "enum": [
+        "wav",
+        "flac",
+        "mp3",
+        "ogg",
+        "mp4",
+        "aiff",
+        "caf",
+        "other"
+      ]
+    },
+    "codec": {
+      "type": "string"
+    },
+    "source_rate": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 768000
+    },
+    "source_channels": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "source_frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "encoder_delay_trimmed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "canonical_rate": {
+      "const": 22050
+    },
+    "canonical_frames": {
+      "$ref": "common.schema.json#/$defs/sample"
+    },
+    "decode_path": {
+      "enum": [
+        "canonical",
+        "browser_fallback"
+      ]
+    },
+    "ingest_version": {
+      "$ref": "common.schema.json#/$defs/version"
+    },
+    "peak_dbfs_x100": {
+      "type": "integer",
+      "minimum": -20000,
+      "maximum": 2000
+    },
+    "rms_dbfs_x100": {
+      "type": "integer",
+      "minimum": -20000,
+      "maximum": 2000
+    },
+    "diagnostics": {
+      "$ref": "common.schema.json#/$defs/diagnostics"
+    }
+  },
+  "required": [
+    "schema",
+    "file_sha256",
+    "source_rate",
+    "source_channels",
+    "canonical_rate",
+    "canonical_frames",
+    "decode_path",
+    "ingest_version"
+  ],
+  "additionalProperties": true
+}
