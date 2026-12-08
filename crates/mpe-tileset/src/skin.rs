@@ -302,6 +302,15 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
     let (Ok(w), Ok(h), Ok(o)) = (u32::try_from(w), u32::try_from(h), i32::try_from(o)) else {
         return Outcome::fail(vec![Diag::error("SKIN_BAD_LEVEL", "grid width, height or origin_ty is out of range")]);
     };
+    // Skinning holds about 9 bytes a cell (the grid and two u32 layers): refuse an imported grid
+    // past the level cell budget before decoding it (SPEC-NOTES 34h, 45j).
+    let cells = u64::from(w) * u64::from(h);
+    if cells > mpe_core::grid::MAX_LEVEL_CELLS {
+        return Outcome::fail(vec![Diag::error(
+            "SKIN_TOO_LARGE",
+            format!("grid has {cells} cells (limit {})", mpe_core::grid::MAX_LEVEL_CELLS),
+        )]);
+    }
     let g = match decode_rle(w, h, o, rle_s) {
         Ok(g) => g,
         Err(d) => return Outcome::fail(vec![d]),

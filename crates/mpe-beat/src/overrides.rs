@@ -26,6 +26,11 @@ impl Grid {
     }
 }
 
+/// Most beats an override may leave: four hours at 1000 BPM. Doubling past it is skipped with
+/// `OVR_LIMIT`, so a small override file (thirty `tempo_double` ops on two beats far apart)
+/// cannot ask for a billion beats (SPEC-NOTES 24f).
+pub const MAX_OVERRIDE_BEATS: usize = 1 << 18;
+
 fn tempo_double(g: &mut Grid) {
     let n = g.beats.len();
     let (mut b, mut c, mut t) = (Vec::with_capacity(2 * n), Vec::new(), Vec::new());
@@ -157,7 +162,17 @@ pub fn apply(beats: &Value, ovr: &Value) -> Outcome<Value> {
     };
     for op in ovr["ops"].as_array().cloned().unwrap_or_default() {
         match op["op"].as_str() {
-            Some("tempo_double") => tempo_double(&mut g),
+            Some("tempo_double") => {
+                let n = g.beats.len();
+                if n + n.saturating_sub(1) > MAX_OVERRIDE_BEATS {
+                    diags.push(Diag::warning(
+                        "OVR_LIMIT",
+                        format!("Doubling the tempo again would pass {MAX_OVERRIDE_BEATS} beats, so it was skipped."),
+                    ));
+                } else {
+                    tempo_double(&mut g)
+                }
+            }
             Some("tempo_halve") => tempo_halve(&mut g, op["phase"].as_i64().unwrap_or(0).clamp(0, 1)),
             Some("shift_downbeat") => {
                 let k = op["beats"].as_i64().unwrap_or(0);

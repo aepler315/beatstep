@@ -281,6 +281,37 @@ fn sco06b_free_zone_at_a_section_end_leaves_the_rest_judged() {
     assert!(!l.section_free[1]);
 }
 
+/// Imported levels: a grid past the cell budget, a size that does not fit 32 bits and a zone
+/// naming a huge section are refused before anything is allocated for them (SPEC-NOTES 57g).
+#[test]
+fn sco06c_oversized_imported_levels_are_refused() {
+    let f = fx(3);
+    // 1 000 000 × 2 001 empty cells in a few kilobytes of RLE (one run per row).
+    let mut raw = Vec::new();
+    for _ in 0..2001 {
+        raw.extend_from_slice(&[0x00, 0xc0, 0x84, 0x3d]);
+    }
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let rle: String = raw
+        .chunks(3)
+        .flat_map(|c| {
+            let n = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+            [18, 12, 6, 0].map(|sh| A[(n >> sh & 63) as usize] as char)
+        })
+        .collect();
+    let mut level = f.level.clone();
+    level["grid"] = serde_json::json!({"width": 1_000_000, "height": 2001, "origin_ty": 0, "rle": rle});
+    let e = Level::from_json(&level).err().unwrap();
+    assert!(e.contains("cells"), "{e}");
+    let mut level = f.level.clone();
+    level["grid"]["width"] = ((1u64 << 32) + 1).into();
+    assert!(Level::from_json(&level).err().unwrap().contains("out of range"));
+    let mut level = f.level.clone();
+    level["zones"][0]["section"] = (1u64 << 40).into();
+    assert!(Level::from_json(&level).err().unwrap().contains("past the number of zones"));
+    assert!(Level::from_json(&f.level).is_ok());
+}
+
 #[test]
 fn sco08_tap_test() {
     let c = clicks(1_000_000);

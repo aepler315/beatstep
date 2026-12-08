@@ -25,6 +25,7 @@ const state = {
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
   recipe: null, // { tileset, tilesetUrl, difficulty } the current level was generated with
   shared: null, // an imported share that did not match this file
+  analyzing: false, // a picked song is being analysed: the worker holds it, the shell does not yet
   game: null,
   stopSession: null, // ends the running play session (loop, controls, audio)
 };
@@ -70,10 +71,15 @@ async function boot() {
   await init();
   $('version').textContent = core_version();
   try {
+    // Installed only once the package opens: rejected bytes sent to generation would refuse
+    // every level instead of falling back to the default physics (SPEC-NOTES 57f).
     const r = await fetch('assets/default.mptiles');
-    state.tileset = new Uint8Array(await r.arrayBuffer());
-    state.defaultTileset = state.tileset;
-    state.view = new TilesetView(state.tileset);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const view = new TilesetView(bytes);
+    state.tileset = bytes;
+    state.defaultTileset = bytes;
+    state.view = view;
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
   }
@@ -92,6 +98,7 @@ $('file').addEventListener('change', async (e) => {
   $('sharedplay').hidden = true;
   state.shared = null;
   epochs.songPicked();
+  state.analyzing = true;
   try {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
@@ -104,8 +111,10 @@ $('file').addEventListener('change', async (e) => {
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
+    state.analyzing = false;
     await generate();
   } catch (err) {
+    state.analyzing = false;
     status(`That file could not be analysed: ${err.error || err}`);
   }
 });
@@ -142,14 +151,16 @@ function showLevel(out) {
   $('play').disabled = false;
   // a level built from a share's analysis cannot be shared again: export would embed this
   // file's own analysis, and the level would not rebuild from it
-  $('share').disabled = !!state.song.imported;
+  $('share').disabled = !!state.song.imported || !!state.analyzing;
 }
 
 // ---- level shares (13 sec 6): the file holds the analysis and the recipe, never audio ----
 
 $('share').addEventListener('click', async () => {
   const { song, level, recipe } = state;
-  if (!song || !level || !recipe || song.imported) return;
+  // while a song is analysed the worker already holds it: an export now would pair its beats
+  // with the previous song's level
+  if (!song || !level || !recipe || song.imported || state.analyzing) return;
   try {
     const r = await ask({
       type: 'share_export',
@@ -417,6 +428,11 @@ async function useTileset(r, url) {
     return;
   }
   endSession();
+  // The old level belongs to the old renderer and physics: nothing to play until the new
+  // tileset's level arrives, and a level still being built for the old one is dropped.
+  $('play').disabled = true;
+  state.level = null;
+  epochs.tilesetChanged();
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.tilesetUrl = url;
