@@ -228,3 +228,24 @@ fn reversed_excerpt_windows_skip_matching_instead_of_panicking() {
     assert_eq!(i.options, vec!["play_anyway", "analyze_as_new"]);
     assert_eq!(key(&i), f.level_key);
 }
+
+#[test]
+fn an_imported_override_cannot_expand_the_beats_without_bound() {
+    // two beats 2^40 samples apart and 30 tempo doublings: once over a billion beats, now
+    // stopped at the override beat budget, and the timeline is then too long to build
+    let f = fixture();
+    let bad = tampered(f, |j| {
+        j["beats"]["beats"] = serde_json::json!([0, 1i64 << 40]);
+        j["beats"]["beat_confidence"] = serde_json::json!([1, 2]);
+        j["beats"]["beat_intensity"] = serde_json::json!([1, 2]);
+        j["beats"]["downbeats"] = serde_json::json!([0]);
+        let ops: Vec<Value> = (0..30).map(|_| serde_json::json!({ "op": "tempo_double" })).collect();
+        j["override"] = serde_json::json!({ "schema": "mpe.override/1", "ops": ops });
+    });
+    let t = std::time::Instant::now();
+    let r = import(&bad, &f.pcm);
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    let c = codes(&r.diags);
+    assert!(c.contains(&"OVR_LIMIT".into()), "{c:?}");
+    assert!(r.value.as_ref().is_none_or(|i| i.level.is_none()), "{c:?}");
+}

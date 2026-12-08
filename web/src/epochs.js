@@ -21,9 +21,14 @@ export class Epochs {
     this.analysis += 1;
   }
 
-  /** A song file was picked: a share still opening was for the previous one. */
+  /**
+   * A song file was picked: a share still opening, and a level still being generated, were for
+   * the previous one. Until the new analysis is installed the worker holds the new track, so
+   * nothing for the old song may come back and be shared (SPEC-NOTES 83g).
+   */
   songPicked() {
     this.share += 1;
+    this.level += 1;
   }
 
   /**
