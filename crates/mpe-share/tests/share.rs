@@ -224,3 +224,46 @@ fn tampered_excerpt_bounds_are_refused_not_allocated() {
         assert_eq!(key(&i), f.level_key, "the shared level still builds");
     }
 }
+
+fn tampered(f: &Fixture, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let text = mpe_share::gzip::decompress(&f.bytes, 64 << 20).unwrap();
+    let mut j: Value = serde_json::from_slice(&text).unwrap();
+    edit(&mut j);
+    mpe_share::gzip::compress(&mpe_core::jcs(&j).unwrap())
+}
+
+#[test]
+fn physics_that_do_not_normalize_fall_back_to_the_default_and_still_build() {
+    let f = fixture();
+    // reads as a PhysicsSpec, but the decimal does not parse
+    let bad = tampered(f, |j| j["tileset"]["physics"]["run_speed_tps"] = "invalid".into());
+    let p = parse(&bad);
+    let sh = p.value.expect("parses");
+    assert_eq!(sh.physics, PhysicsSpec::default_spec());
+    let r = import(&bad, &f.pcm);
+    let i = r.value.expect("import");
+    assert!(
+        r.diags.iter().any(|d| d.code == "SHARE_FIELD" && d.message.contains("default physics")),
+        "{:?}",
+        codes(&r.diags)
+    );
+    // the fixture was made with the default physics, so the level is the sharer's
+    assert_eq!(key(&i), f.level_key);
+    assert!(r.diags.iter().all(|d| d.level != mpe_core::Level3::Error), "{:?}", codes(&r.diags));
+}
+
+#[test]
+fn reversed_excerpt_windows_skip_matching_instead_of_panicking() {
+    let f = fixture();
+    // the records still match this file, so the old code went on to refinement and underflowed
+    let bad = tampered(f, |j| {
+        j["fingerprint_excerpt"]["windows"] = serde_json::json!([[2, 1], [0, 1]]);
+        j["fingerprint_excerpt"]["onset_excerpt"] = "AAA=".into();
+    });
+    let r = import(&bad, &f.pcm);
+    let i = r.value.expect("import");
+    let c = codes(&r.diags);
+    assert!(c.contains(&"SHARE_FIELD".into()) && c.contains(&"SHARE_NO_MATCH".into()), "{c:?}");
+    assert_eq!(i.options, vec!["play_anyway", "analyze_as_new"]);
+    assert_eq!(key(&i), f.level_key);
+}

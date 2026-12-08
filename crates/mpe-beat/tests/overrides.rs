@@ -107,3 +107,23 @@ fn beat09_empty_grid_is_free_play() {
     assert_eq!(a["beats"], json!([]));
     assert!(a["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "OVR_EMPTY_GRID"));
 }
+
+#[test]
+fn beat09_tempo_double_after_nudge_keeps_beats_strictly_increasing() {
+    let mut f = fixture();
+    f["beats"] = json!([11025, 22050, 33075, 44100]);
+    f["beat_confidence"] = json!([1, 2, 3, 4]);
+    f["beat_intensity"] = json!([5, 6, 7, 8]);
+    f["downbeats"] = json!([0, 1, 3]);
+    let ovr = json!({ "schema": "mpe.override/1", "ops": [
+        { "op": "nudge_all", "samples": -22049 },
+        { "op": "tempo_double" },
+    ] });
+    let a = apply(&f, &ovr).value.expect("not rejected");
+    // Nudged: [0, 1, 11026, 22051]. No midpoint fits between 0 and 1.
+    assert_eq!(ints(&a["beats"]), [0, 1, 5513, 11026, 16538, 22051]);
+    assert_eq!(ints(&a["beat_confidence"]), [1, 2, 2, 3, 3, 4]);
+    assert_eq!(ints(&a["beat_intensity"]), [5, 6, 6, 7, 7, 8]);
+    // Downbeats follow their beats: old 0 -> 0, old 1 -> 1, old 3 -> 5.
+    assert_eq!(ints(&a["downbeats"]), [0, 1, 5]);
+}

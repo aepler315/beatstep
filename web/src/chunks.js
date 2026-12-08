@@ -75,3 +75,22 @@ export function ctxTimeOf(f, anchorFrame, anchorCtx, rate, ctxRate, ratePermille
   const ctxFrames = Math.round((df * ctxRate * 1000) / (rate * ratePermille));
   return (anchorCtxFrame + ctxFrames) / ctxRate;
 }
+
+/**
+ * The recipient's audio moved onto a share's timeline (`s_share = s + offset`, 07 sec 6):
+ * `offsetSamples` at the canonical rate `sr` becomes a whole-frame shift at `rate`, padding
+ * with silence or trimming the start. Always derived from the decoded `original` channels,
+ * never from an earlier alignment, so opening shares again does not shift twice.
+ * @param {Float32Array[]} original
+ * @returns {Float32Array[]}
+ */
+export function alignedPcm(original, offsetSamples, rate, sr) {
+  const shift = Math.round((offsetSamples * rate) / sr);
+  if (!shift) return original;
+  return original.map((ch) => {
+    const out = new Float32Array(Math.max(0, ch.length + shift));
+    if (shift > 0) out.set(ch, shift);
+    else out.set(ch.subarray(-shift));
+    return out;
+  });
+}

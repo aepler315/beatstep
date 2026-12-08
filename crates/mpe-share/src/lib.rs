@@ -204,8 +204,17 @@ pub fn parse(bytes: &[u8]) -> Outcome<Share> {
             Print::default()
         }
     };
+    // a spec that reads but does not normalize (a bad decimal string, say) falls back too, so
+    // the level is built, and played, with the default physics the warning names
     let physics = match serde_json::from_value::<PhysicsSpec>(v["tileset"]["physics"].clone()) {
-        Ok(p) => p,
+        Ok(p) if normalize(&p).value.is_some() => p,
+        Ok(_) => {
+            diags.push(Diag::warning(
+                "SHARE_FIELD",
+                "The share's physics cannot be normalized; the default physics is used.",
+            ));
+            PhysicsSpec::default_spec()
+        }
         Err(_) => {
             diags.push(Diag::warning("SHARE_FIELD", "The share has no usable physics; the default physics is used."));
             PhysicsSpec::default_spec()
@@ -338,9 +347,10 @@ fn import_parsed(sh: &Share, pcm: &[f32], diags: &mut Diagnostics) -> Option<Imp
     });
     let id_of = |x: &Value| x["id"].as_str().map(String::from).unwrap_or_else(|| content_id(x).unwrap_or_default());
     let (bid, sid) = (id_of(&v["beats"]), id_of(&v["structure"]));
+    // `parse` already replaced physics that do not normalize with the default
     let prof = normalize(&sh.physics);
     let Some(prof) = prof.value else {
-        diags.push(Diag::warning("SHARE_FIELD", "The share's physics cannot be normalized; the default is used."));
+        diags.push(Diag::warning("SHARE_FIELD", "The share's physics cannot be normalized, so no level is built."));
         return finish(sh, None, map, matched, options, diags);
     };
     let pid = prof.id();

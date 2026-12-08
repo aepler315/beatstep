@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Weight of an empty decor cell in the draw; decor tiles default to 100.
 pub const EMPTY_WEIGHT: u32 = 900;
 pub const MAX_ATTEMPTS: u32 = 4;
+/// Most memory, in bytes, the decor solver may use for one section: the example's adjacency
+/// tables plus the option sets of the section's cells. A section over it is left plain with
+/// `SKIN_FALLBACK` instead of being allocated (a package may hold 65 536 decor tiles).
+pub const SOLVER_BUDGET: u64 = 64 << 20;
 
 /// The tileset zone for a level zone (11 sec 6): a zone listing the label whose `min_intensity`
 /// is the highest not above the section's intensity, ties by name; else `default`; else none.
@@ -97,7 +101,7 @@ struct Rules {
     k: usize,
     words: usize,
     /// right[a]: states allowed right of a; left[b]: allowed left of b; up[a]: allowed above a;
-    /// down[b]: allowed below b.
+    /// down[b]: allowed below b. Empty when `all` (no example: anything may sit next to anything).
     right: Vec<Vec<u64>>,
     left: Vec<Vec<u64>>,
     up: Vec<Vec<u64>>,
@@ -118,7 +122,23 @@ fn ones(b: &[u64]) -> impl Iterator<Item = usize> + '_ {
     b.iter().enumerate().flat_map(|(wi, &w)| (0..64).filter(move |i| w >> i & 1 == 1).map(move |i| wi * 64 + i))
 }
 
+/// Bytes of one option set (a heap block of `words` u64s plus the `Option<Vec>` around it).
+fn set_bytes(words: usize) -> u64 {
+    words as u64 * 8 + 32
+}
+
 impl Rules {
+    /// Bytes [`Rules::new`] allocates for `k` decor tiles: four `(k + 1)²`-bit tables with an
+    /// example, nothing without one.
+    fn table_bytes(ts: &Tileset, k: usize) -> u64 {
+        let n = k as u64 + 1;
+        if ts.decor_example.is_none() {
+            0
+        } else {
+            4 * n * set_bytes(n.div_ceil(64) as usize)
+        }
+    }
+
     fn new(ts: &Tileset, decor: &[usize]) -> Rules {
         let k = decor.len();
         let n = k + 1;
@@ -126,10 +146,15 @@ impl Rules {
         let state_of: BTreeMap<&str, usize> =
             decor.iter().enumerate().map(|(i, &t)| (ts.tiles[t].key.as_str(), i + 1)).collect();
         let Some(ex) = &ts.decor_example else {
-            let mut full = bits(words);
-            (0..n).for_each(|i| set(&mut full, i));
-            let v = vec![full; n];
-            return Rules { k, words, right: v.clone(), left: v.clone(), up: v.clone(), down: v, all: true };
+            return Rules {
+                k,
+                words,
+                right: Vec::new(),
+                left: Vec::new(),
+                up: Vec::new(),
+                down: Vec::new(),
+                all: true,
+            };
         };
         let (mut right, mut left, mut up, mut down) =
             (vec![bits(words); n], vec![bits(words); n], vec![bits(words); n], vec![bits(words); n]);
@@ -335,7 +360,16 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
 
     // 2. Decor by Wave Function Collapse, one level zone at a time, left to right.
     let decor_tiles: Vec<usize> = (0..ts.tiles.len()).filter(|&i| ts.tiles[i].role == Role::Decor).collect();
-    if !decor_tiles.is_empty() {
+    let tables = Rules::table_bytes(ts, decor_tiles.len());
+    if !decor_tiles.is_empty() && tables > SOLVER_BUDGET {
+        diags.push(Diag::warning(
+            "SKIN_FALLBACK",
+            format!(
+                "decor adjacency for {} decor tiles needs {tables} bytes (budget {SOLVER_BUDGET}); decor left plain",
+                decor_tiles.len()
+            ),
+        ));
+    } else if !decor_tiles.is_empty() {
         let rules = Rules::new(ts, &decor_tiles);
         let mut ranges: Vec<(i64, i64, usize, Option<String>)> = zinfo
             .iter()
@@ -370,13 +404,18 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                     Anchor::Background | Anchor::Any => true,
                 }
             };
-            let mut solved = None;
-            for attempt in 0..MAX_ATTEMPTS {
-                let mut sv = Solve { g: &g, r: &rules, weights: &weights, tx0, tx1, dom: Vec::new() };
-                for col in tx0..tx1 {
+            // Two copies of the section's option sets live at once: the start and an attempt.
+            let cells = (tx1 - tx0) as u64 * hi as u64;
+            let need = tables.saturating_add(cells.saturating_mul(2 * set_bytes(rules.words)));
+            let mut failure = None;
+            let mut start: Vec<Option<Vec<u64>>> = Vec::new();
+            if need > SOLVER_BUDGET {
+                failure = Some(format!("needs {need} bytes for the decor solver (budget {SOLVER_BUDGET})"));
+            } else {
+                'build: for col in tx0..tx1 {
                     for row in 0..hi {
                         if g.get(col, o + row) != EMPTY {
-                            sv.dom.push(None);
+                            start.push(None);
                             continue;
                         }
                         let mut d = bits(rules.words);
@@ -385,27 +424,42 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                                 set(&mut d, s);
                             }
                         }
-                        // The previous range's last column constrains this one's first.
+                        // The previous range's last column constrains this one's first. Nothing
+                        // fitting there is a contradiction no attempt can undo (the start is the
+                        // same for every attempt).
                         if let (Some(p), true) = (&prev, col == tx0 && !rules.all) {
                             if p[row as usize] != usize::MAX {
                                 for (x, y) in d.iter_mut().zip(&rules.right[p[row as usize]]) {
                                     *x &= y;
                                 }
                                 if count(&d) == 0 {
-                                    set(&mut d, 0);
+                                    failure = Some(format!(
+                                        "cannot follow the decor of the previous section's last column (row {row})"
+                                    ));
+                                    break 'build;
                                 }
                             }
                         }
-                        sv.dom.push(Some(d));
+                        start.push(Some(d));
                     }
                 }
-                let stream = si as u32 + 65_536 * attempt;
-                let mut rng = Pcg32::from_seed(derive_seed(level_key, "gen/skin", stream));
-                if sv.run(&mut rng).is_ok() {
-                    solved = Some(sv.dom);
-                    break;
+            }
+            let mut solved = None;
+            if failure.is_none() {
+                for attempt in 0..MAX_ATTEMPTS {
+                    let mut sv = Solve { g: &g, r: &rules, weights: &weights, tx0, tx1, dom: start.clone() };
+                    let stream = si as u32 + 65_536 * attempt;
+                    let mut rng = Pcg32::from_seed(derive_seed(level_key, "gen/skin", stream));
+                    if sv.run(&mut rng).is_ok() {
+                        solved = Some(sv.dom);
+                        break;
+                    }
+                }
+                if solved.is_none() {
+                    failure = Some(format!("found no arrangement after {MAX_ATTEMPTS} tries"));
                 }
             }
+            drop(start);
             let mut last = vec![usize::MAX; hi as usize];
             match solved {
                 Some(dom) => {
@@ -423,9 +477,10 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                     }
                 }
                 None => {
+                    let why = failure.unwrap_or_default();
                     diags.push(Diag::warning(
                         "SKIN_FALLBACK",
-                        format!("decor for columns {tx0}..{tx1} found no arrangement after {MAX_ATTEMPTS} tries; left plain"),
+                        format!("decor for columns {tx0}..{tx1} {why}; left plain"),
                     ));
                     for (row, l) in last.iter_mut().enumerate() {
                         if g.get(tx1 - 1, o + row as i64) == EMPTY {
@@ -460,4 +515,76 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
         "diagnostics": diags,
     });
     Outcome::ok(out, diags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{encode, Image};
+    use crate::manifest::{DecorExample, MAX_TILES};
+    use mpe_core::grid::Grid;
+    use std::sync::OnceLock;
+
+    /// A package with the most tiles 11 sec 8.1 allows, every one of them decor, and no example.
+    /// Loaded once: loading 65 536 tiles takes a while.
+    fn many_decor() -> &'static Tileset {
+        static TS: OnceLock<Tileset> = OnceLock::new();
+        TS.get_or_init(|| {
+            let tiles: Vec<Value> = (0..MAX_TILES)
+                .map(|i| json!({"key": format!("d{i}"), "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16]}))
+                .collect();
+            let m = json!({"schema": "mpe.tileset/1", "id": "many", "name": "Many", "license": "CC0-1.0",
+                           "tile_px": 16, "atlases": [{"file": "a.png"}], "tiles": tiles});
+            let mj = serde_json::to_vec(&m).unwrap();
+            let png = encode(&Image { width: 16, height: 16, rgba: vec![255; 16 * 16 * 4] });
+            let ts = crate::load(&crate::zip::write(&[("tileset.json", &mj), ("a.png", &png)], true)).value.unwrap();
+            assert_eq!(ts.tiles.len(), MAX_TILES);
+            ts
+        })
+    }
+
+    fn open_level(w: u32, h: u32) -> Value {
+        let g = Grid::new(w, h, 0);
+        json!({"schema": "mpe.level/1", "level_key": "sha256:00",
+               "grid": {"width": w, "height": h, "origin_ty": 0, "rle": g.encode_rle()}, "zones": []})
+    }
+
+    fn fallbacks(r: &Outcome<Value>) -> Vec<String> {
+        r.diags.iter().filter(|d| d.code == "SKIN_FALLBACK").map(|d| d.message.clone()).collect()
+    }
+
+    fn decor_cells(r: &Outcome<Value>) -> Vec<u32> {
+        unrle(r.value.as_ref().unwrap()["decor"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn unrestricted_adjacency_allocates_no_tables() {
+        let ts = many_decor();
+        let decor: Vec<usize> = (0..ts.tiles.len()).collect();
+        assert_eq!(Rules::table_bytes(ts, decor.len()), 0);
+        let r = Rules::new(ts, &decor);
+        assert!(r.all);
+        assert!(r.right.is_empty() && r.left.is_empty() && r.up.is_empty() && r.down.is_empty());
+        // A small level still gets its decor.
+        let out = skin(&open_level(8, 5), ts);
+        assert!(fallbacks(&out).is_empty(), "{:?}", out.diags);
+        assert!(decor_cells(&out).iter().any(|&k| k != 0));
+        // A section whose option sets would pass the budget falls back instead of allocating.
+        let out = skin(&open_level(200, 30), ts);
+        let fb = fallbacks(&out);
+        assert!(fb.len() == 1 && fb[0].contains("budget"), "{fb:?}");
+        assert!(decor_cells(&out).iter().all(|&k| k == 0));
+    }
+
+    #[test]
+    fn example_tables_over_budget_fall_back_before_allocating() {
+        let mut ts = many_decor().clone();
+        let cells = ["d0", "d0", "", ""].map(String::from).to_vec();
+        ts.decor_example = Some(DecorExample { width: 2, height: 2, cells });
+        assert!(Rules::table_bytes(&ts, MAX_TILES) > SOLVER_BUDGET);
+        let out = skin(&open_level(8, 5), &ts);
+        let fb = fallbacks(&out);
+        assert!(fb.len() == 1 && fb[0].contains("budget"), "{fb:?}");
+        assert!(decor_cells(&out).iter().all(|&k| k == 0));
+    }
 }

@@ -154,7 +154,9 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
     let mut conf: Vec<u16> = Vec::new();
     let mut dropped: Vec<(i64, i64)> = Vec::new();
     let mut flux_frames: Vec<usize> = Vec::new();
-    if tempo.has_energy && !o.is_empty() {
+    // 05 sec 2.5: a silent file (peak below -90 dBFS, `ING_SILENT`) gets no beats, so the whole
+    // file becomes a free region. The onset envelope is self-normalized, so check the absolute peak.
+    if tempo.has_energy && !o.is_empty() && !mpe_ingest::is_silent(&a.pcm) {
         let mut tr = track_beats(o, &a.pcm, &tempo.local, tempo.period);
         if track::should_halve(o, &f.bf, &tr.kept, tempo.period) {
             tempo.period /= 2.0;

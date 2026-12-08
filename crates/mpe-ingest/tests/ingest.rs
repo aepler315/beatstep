@@ -148,7 +148,7 @@ fn ing07_whole_files_are_not_partial() {
 #[test]
 fn ing08_regression_absurd_sample_rates_are_refused_quickly() {
     // A fuzzed M4A claimed 15 510 596 Hz and took 33 s and a gigabyte-sized kernel.
-    for rate in [1u32, 3_999, 384_001, 15_510_596] {
+    for rate in [1u32, 3_999, 384_001, 15_510_596, 4_294_967_291] {
         let t = std::time::Instant::now();
         let out = mpe_ingest::ingest_pcm(b"odd", rate, 1, vec![0.1f32; 1000]);
         assert!(out.value.is_none(), "{rate} Hz refused");
