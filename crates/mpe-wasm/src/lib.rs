@@ -22,6 +22,7 @@ pub fn determinism_lines(fixtures_json: &str) -> Result<String, JsValue> {
     }
     let mut lines = mpe_physics::selftest::physics_lines();
     lines.extend(mpe_structure::selftest::structure_lines());
+    lines.extend(mpe_fingerprint::selftest::fingerprint_lines());
     lines.extend(mpe_gen::selftest::gen_lines(&fixtures));
     lines.extend(mpe_score::selftest::score_lines(&fixtures));
     Ok(selftest::determinism_lines_with(lines, &fixtures).join("\n"))
@@ -313,6 +314,9 @@ pub struct Track {
     structure: Value,
     meta: Value,
     diags: Value,
+    /// Canonical PCM (05 sec 2.2), kept for the fingerprint and share import.
+    pcm: Vec<f32>,
+    excerpt: Option<Value>,
 }
 
 #[wasm_bindgen]
@@ -337,7 +341,15 @@ impl Track {
         }
         let structure =
             s.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
-        Ok(Track { source: ing.source, beats: a.artifact, structure, meta: ing.meta, diags })
+        Ok(Track {
+            source: ing.source,
+            beats: a.artifact,
+            structure,
+            meta: ing.meta,
+            diags,
+            pcm: ing.canonical.pcm,
+            excerpt: None,
+        })
     }
     pub fn rate(&self) -> u32 {
         self.source.rate
@@ -366,6 +378,96 @@ impl Track {
     }
     pub fn diagnostics_json(&self) -> String {
         self.diags.to_string()
+    }
+    /// The fingerprint excerpt of this file (07 sec 4).
+    pub fn excerpt_json(&mut self) -> String {
+        self.excerpt().to_string()
+    }
+    fn excerpt(&mut self) -> &Value {
+        let pcm = &self.pcm;
+        self.excerpt.get_or_insert_with(|| {
+            let (r, fr) = mpe_fingerprint::records(pcm);
+            let onset = mpe_beat::frontend::analyze(pcm).onset;
+            mpe_fingerprint::excerpt(&r, fr, &onset, None)
+        })
+    }
+    /// `export_share` (13 sec 6.1): the `.mpshare` bytes of a level generated from this
+    /// track with `generate_level(…, tileset, difficulty, salt)`. `tileset_url` (may be empty)
+    /// is kept when it is `https://`. Errors carry the diagnostics.
+    pub fn share_export(
+        &mut self,
+        level_json: &str,
+        tileset: &[u8],
+        tileset_url: &str,
+        difficulty: u8,
+        salt: u32,
+        title: &str,
+    ) -> Result<Vec<u8>, JsValue> {
+        let level = parse(level_json)?;
+        let (spec, rules, info) = match tileset.is_empty() {
+            true => {
+                let spec = mpe_physics::profile::PhysicsSpec::default_spec();
+                let p = mpe_physics::profile::default_profile();
+                (spec, mpe_gen::TileRules::default_for(&p.id()), mpe_share::ShareTileset::default())
+            }
+            false => {
+                let ts = mpe_tileset::load(tileset).value.ok_or_else(|| js_err("tileset does not load"))?;
+                let info = mpe_share::ShareTileset {
+                    tileset_id: Some(ts.id.clone()),
+                    package_sha256: Some(ts.package_sha256.clone()),
+                    url: (!tileset_url.is_empty()).then(|| tileset_url.to_string()),
+                };
+                (ts.physics_spec.clone(), ts.rules.clone(), info)
+            }
+        };
+        let params = mpe_gen::GenParams::with(difficulty.clamp(1, 5), salt);
+        let (beats, structure) = (self.beats.clone(), self.structure.clone());
+        let excerpt = self.excerpt().clone();
+        let r = mpe_share::export(&mpe_share::ExportInput {
+            title: (!title.is_empty()).then_some(title),
+            song_hint: None,
+            beats: &beats,
+            structure: &structure,
+            override_: None,
+            excerpt: &excerpt,
+            params: &params,
+            physics: &spec,
+            rules: &rules,
+            tileset: info,
+            level: &level,
+            extras: None,
+        });
+        let d = serde_json::to_string(&r.diags).unwrap_or_default();
+        r.value.ok_or_else(|| JsValue::from_str(&d))
+    }
+    /// `import_share` (13 sec 6.2) against this file. Returns `{level, report, physics, beats,
+    /// structure, map, options, match, title, tileset, diagnostics}`; `level` is null when the
+    /// share's level could not be rebuilt. `map` maps the recipient's samples to the
+    /// sharer's (`s_share = a·s + c`).
+    pub fn share_import(&self, bytes: &[u8]) -> Result<String, JsValue> {
+        let r = mpe_share::import(bytes, &self.pcm);
+        let d = serde_json::to_value(&r.diags).unwrap_or(Value::Null);
+        let Some(i) = r.value else {
+            return Err(JsValue::from_str(&serde_json::json!({"diagnostics": d}).to_string()));
+        };
+        let sh = mpe_share::parse(bytes).value.ok_or_else(|| js_err("share does not parse"))?;
+        let v = &sh.json;
+        let beats = match v["override"].is_object() {
+            true => mpe_beat::overrides::apply(&v["beats"], &v["override"]).value.unwrap_or_else(|| v["beats"].clone()),
+            false => v["beats"].clone(),
+        };
+        let physics =
+            mpe_physics::profile::normalize(&sh.physics).value.map(|p| p.to_artifact()).unwrap_or(Value::Null);
+        let (level, report) = match i.level {
+            Some(o) => (o.level, o.report),
+            None => (Value::Null, Value::Null),
+        };
+        Ok(serde_json::json!({
+            "level": level, "report": report, "physics": physics, "beats": beats, "structure": v["structure"],
+            "map": i.map.to_json(), "options": i.options, "match": i.matched.map(|m| m.to_json()),
+            "title": v["title"], "tileset": v["tileset"], "diagnostics": d,
+        })
+        .to_string())
     }
 }
 

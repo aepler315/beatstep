@@ -79,4 +79,12 @@ assert.equal(rep.cleared, true);
 assert.equal(deaths, 0);
 assert.equal(rep.assist, true);
 assert.ok(JSON.parse(game.replay()).events.length >= 1);
+// level share (13 sec 6): export from this track, import against the same file
+const share = track.share_export(JSON.stringify(out.level), ts, '', 2, 0, 'smoke');
+assert.ok(share.length > 100 && share[0] === 0x1f && share[1] === 0x8b, 'gzip share');
+const imp = JSON.parse(track.share_import(share));
+assert.ok(imp.level, JSON.stringify(imp.diagnostics));
+assert.equal(imp.level.level_key, out.level.level_key, 'the share rebuilds the same level');
+assert.equal(imp.map.kind, 'offset');
+console.log(`share: ${share.length} bytes, imported level key matches, offset ${imp.map.offset_samples} samples`);
 console.log('shell smoke test passed');

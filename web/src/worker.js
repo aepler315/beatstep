@@ -26,6 +26,14 @@ self.onmessage = async (e) => {
     } else if (m.type === 'generate') {
       const out = generate_level(m.beats, m.structure, new Uint8Array(m.tileset || []), m.difficulty, m.salt || 0);
       self.postMessage({ id: m.id, ok: true, out });
+    } else if (m.type === 'share_export') {
+      if (!track) throw new Error('no song is loaded');
+      const bytes = track.share_export(m.level, new Uint8Array(m.tileset || []), m.tilesetUrl || '', m.difficulty, m.salt || 0, m.title || '');
+      self.postMessage({ id: m.id, ok: true, bytes }, [bytes.buffer]);
+    } else if (m.type === 'share_import') {
+      if (!track) throw new Error('no song is loaded');
+      const out = track.share_import(new Uint8Array(m.bytes));
+      self.postMessage({ id: m.id, ok: true, out });
     }
   } catch (err) {
     self.postMessage({ id: m.id, ok: false, error: String(err && err.message ? err.message : err) });

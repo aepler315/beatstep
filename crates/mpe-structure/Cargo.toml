@@ -10,6 +10,7 @@ mpe-core.workspace = true
 mpe-ingest.workspace = true
 mpe-beat.workspace = true
 mpe-songgen.workspace = true
+mpe-fingerprint.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

@@ -17,6 +17,9 @@ const state = {
   renderer: null,
   song: null, // { name, beats, structure, rate, channels, frames, pcm }
   level: null, // { level, report, physics }
+  tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
+  difficulty: 3, // of the current level
+  shared: null, // an imported share that did not match this file
   game: null,
 };
 
@@ -70,6 +73,9 @@ $('file').addEventListener('change', async (e) => {
   if (!f) return;
   status(`Analysing ${f.name}…`);
   $('play').disabled = true;
+  $('share').disabled = true;
+  $('sharedplay').hidden = true;
+  state.shared = null;
   try {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
@@ -95,13 +101,105 @@ async function generate() {
     return;
   }
   state.level = out;
+  state.difficulty = d;
+  showLevel(out);
+}
+$('difficulty').addEventListener('change', generate);
+
+function showLevel(out) {
   const skin = state.view ? JSON.parse(state.view.skin(JSON.stringify(out.level))).skin : null;
   state.renderer.setLevel(out.level, skin, out.physics);
   const passed = out.report && out.report.passed;
   status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
   $('play').disabled = false;
+  $('share').disabled = false;
 }
-$('difficulty').addEventListener('change', generate);
+
+// ---- level shares (13 sec 6): the file holds the analysis and the recipe, never audio ----
+
+$('share').addEventListener('click', async () => {
+  if (!state.song || !state.level || state.level.shared) return;
+  try {
+    const r = await ask({
+      type: 'share_export',
+      level: JSON.stringify(state.level.level),
+      tileset: state.tileset ? state.tileset.slice() : [],
+      tilesetUrl: state.tilesetUrl,
+      difficulty: state.difficulty,
+      title: state.song.name.replace(/\.[^.]*$/, ''),
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([r.bytes], { type: 'application/gzip' }));
+    a.download = `${state.song.name.replace(/\.[^.]*$/, '')}.mpshare`;
+    a.click();
+    status(`Share saved (${Math.round(r.bytes.length / 1024)} KB). It holds no audio; the friend needs their own copy of the song.`);
+  } catch (err) {
+    status(`The share could not be made: ${err.error || err}`);
+  }
+});
+
+// Moves the recipient's audio onto the sharer's timeline: `s_share = s + offset` (07 sec 6).
+function alignAudio(song, offsetSamples) {
+  const shift = Math.round((offsetSamples * song.rate) / SR);
+  if (!shift) return;
+  song.pcm = song.pcm.map((ch) => {
+    const out = new Float32Array(Math.max(0, ch.length + shift));
+    if (shift > 0) out.set(ch, shift);
+    else out.set(ch.subarray(-shift));
+    return out;
+  });
+  song.frames = song.pcm[0].length;
+}
+
+function useShared(out) {
+  state.song.beats = JSON.stringify(out.beats);
+  state.song.beatsV = out.beats;
+  state.song.structure = JSON.stringify(out.structure);
+  out.shared = true;
+  state.level = out;
+  showLevel(out);
+  $('share').disabled = true;
+}
+
+$('sharefile').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!state.song) {
+    status('Pick your copy of the song first, then open the share.');
+    return;
+  }
+  try {
+    const bytes = await f.arrayBuffer();
+    const r = await ask({ type: 'share_import', bytes }, [bytes]);
+    const out = JSON.parse(r.out);
+    const warn = (out.diagnostics || []).filter((d) => d.level !== 'info');
+    if (!out.level) {
+      status(`The shared level could not be rebuilt: ${warn.map((d) => d.code).join(', ')}`);
+      return;
+    }
+    const title = out.title ? `"${out.title}"` : 'The shared level';
+    if (out.options && out.options.includes('play_anyway')) {
+      state.shared = out;
+      $('sharedplay').hidden = false;
+      status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
+      return;
+    }
+    if (out.map.kind !== 'identity') alignAudio(state.song, out.map.offset_samples);
+    useShared(out);
+    const notes = warn.map((d) => d.message).join(' ');
+    status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);
+  } catch (err) {
+    status(`That share could not be opened: ${err.error || err}`);
+  }
+});
+$('sharedplay').addEventListener('click', () => {
+  if (!state.shared) return;
+  useShared(state.shared);
+  state.shared = null;
+  $('sharedplay').hidden = true;
+  status('Playing the shared level on your file; it may not line up with the music.');
+});
 
 // ---- play ----
 
@@ -272,11 +370,16 @@ async function useTileset(r) {
 }
 $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
-  if (f) await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+  if (f) {
+    state.tilesetUrl = '';
+    await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+  }
 });
 $('tsfetch').addEventListener('click', async () => {
   try {
-    await useTileset(await fetchTileset($('tsurl').value.trim()));
+    const url = $('tsurl').value.trim();
+    await useTileset(await fetchTileset(url));
+    state.tilesetUrl = url;
   } catch (err) {
     status(`Could not fetch the tileset: ${err.message || err}`);
   }

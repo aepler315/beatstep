@@ -131,6 +131,20 @@ jobs:
           name: beat-eval
           path: beat-eval.json
 
+  fingerprint-eval:
+    name: fingerprint and version reports (FP-03..07)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: ffmpeg for the real-codec re-encodes (MP3, AAC, Opus, Vorbis)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Offsets and speeds across re-encodes (report)
+        run: cargo run --release --locked -p mpe-fingerprint --example fp_eval -- 4
+      - name: Studio against live versions with the beat tracker (report)
+        run: cargo run --release --locked -p mpe-fingerprint --example version_eval -- 8 2
+
   fuzz-smoke:
     name: fuzz smoke (ING-08, TS-09)
     runs-on: ubuntu-latest
