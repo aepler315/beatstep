@@ -286,6 +286,7 @@ fn try_gen(beats: &Value, structure: &Value, p: &mpe_physics::PhysicsProfile) ->
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     })
 }
 
