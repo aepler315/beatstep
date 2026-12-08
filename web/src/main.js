@@ -275,7 +275,9 @@ async function play() {
     wide_windows: $('wide').checked,
   };
   // One latency for the whole session: the Game subtracts it from every context time, and
-  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree.
+  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree. The
+  // audio offset is context time too: the Game takes both off before the practice speed maps
+  // context time to song time (SPEC-NOTES 57d).
   const latencyUs = outputLatencyUs(ctx);
   const ctxNow = (perfMs) => ctxUsAt(ctx, perfMs, latencyUs);
   const heardOffset = latencyUs + settings.offsetUs;

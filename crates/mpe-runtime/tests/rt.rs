@@ -450,6 +450,53 @@ fn rt_speed_assist_changes_the_rate_without_a_jump() {
     assert_eq!(tl.ctx_at(1_750_000), Some(3_000_000));
 }
 
+#[test]
+fn rt_on_beat_press_as_heard_is_perfect_at_practice_speed() {
+    // The shell's clock (12 sec 1): a press is stamped through getOutputTimestamp with the
+    // context time of the sample at the speakers plus the output latency, and the timeline
+    // takes latency and audio offset back off in context time (SPEC-NOTES 57d). A press made
+    // as each golden press is heard must land on it, at 50 % as at 100 %, with 200 ms latency.
+    const LAT: i64 = 200_000;
+    let f = fx(3);
+    let l = f.l();
+    let golden = l.golden_events(&f.song());
+    for rate in [500, 1000] {
+        let assists = Assists { speed_permille: rate, ..Assists::default() };
+        let mut s = Session::new(l.clone(), f.p, f.song(), assists);
+        let mut tl = Timeline::new(rate, LAT);
+        start(&mut tl, &l);
+        // the sample for song time g is sent at ctx_at(g) and reaches the ear LAT later
+        let stamps: Vec<i64> = golden.iter().map(|e| tl.ctx_at(tick_us(e[0]) + e[1]).unwrap() + LAT).collect();
+        for (e, &c) in golden.iter().zip(&stamps) {
+            assert_eq!(tl.heard_us(c), tick_us(e[0]) + e[1], "{rate}: heard as pressed");
+        }
+        let mut d = Display::new(60);
+        let mut next = 0;
+        while !s.done() && d.frame < 60 * 1200 {
+            while next < golden.len() && stamps[next] <= d.ctx() {
+                s.input(tl.heard_us(stamps[next]), golden[next][2]);
+                next += 1;
+            }
+            let a = s.advance_to(tick_of(tl.heard_us(d.ctx())));
+            assert!(a.died.is_none() && !a.behind, "{rate}: frame {}", d.frame);
+            d.next();
+        }
+        assert!(s.done(), "{rate}: reached the goal");
+        assert_eq!(s.replay().events, golden, "{rate}: presses at the golden song times");
+        let r = s.report();
+        let judged = r["judgments"].as_array().unwrap().len() as u64;
+        assert!(judged > 0);
+        assert_eq!(r["counts"]["perfect"], judged, "{rate}: {}", r["counts"]);
+    }
+    // While paused the time heard holds where the clock left off: the offset through the rate.
+    let mut tl = Timeline::new(500, LAT);
+    tl.start(0, 0);
+    let heard = tl.heard_us(2_000_000);
+    assert_eq!(heard, 900_000);
+    tl.pause(2_000_000);
+    assert_eq!(tl.heard_us(0), heard);
+}
+
 /// Plays `events`, each delivered `delay_us(i)` late, for up to `frames` frames at 60 Hz or
 /// until the goal; a death fades 300 ms and counts in (13 sec 4). `each` sees every frame.
 fn drive(

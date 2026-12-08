@@ -37,9 +37,9 @@ fn in_zone(t: &crate::Tile, zone: Option<&str>) -> bool {
 }
 
 /// The tile drawn for a role in a zone: a tile made for that zone first, then a tile for every
-/// zone, in manifest order.
+/// zone, in manifest order. Only tiles with an atlas image to draw from count.
 pub fn role_tile<'a>(ts: &'a Tileset, role: Role, zone: Option<&str>) -> Option<&'a crate::Tile> {
-    let usable = |t: &&crate::Tile| t.role == role && !t.frames.is_empty();
+    let usable = |t: &&crate::Tile| t.role == role && ts.drawable(t);
     ts.tiles
         .iter()
         .filter(usable)

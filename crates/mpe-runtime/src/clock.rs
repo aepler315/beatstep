@@ -11,7 +11,9 @@ pub struct Timeline {
     paused_at: i64,
     /// Playback rate in permille (the speed assist, 12 sec 6).
     rate_permille: i64,
-    /// Output latency plus the player's audio offset, subtracted to get the time heard.
+    /// Output latency plus the player's audio offset, subtracted to get the time heard. Both
+    /// are context (real) time, so at a practice speed this is `rate` times as much song time
+    /// (SPEC-NOTES 57d).
     heard_offset_us: i64,
 }
 
@@ -40,9 +42,14 @@ impl Timeline {
         }
     }
 
-    /// Song time the player hears at context time `ctx_us` (12 sec 1).
+    /// Song time the player hears at context time `ctx_us` (12 sec 1): what was sent to the
+    /// speakers `heard_offset_us` of context time earlier. While paused, the paused song time
+    /// less that offset through the rate, where the clock left off.
     pub fn heard_us(&self, ctx_us: i64) -> i64 {
-        self.song_us(ctx_us) - self.heard_offset_us
+        match self.anchor {
+            None => self.paused_at - floor_div(self.heard_offset_us as i128 * self.rate_permille as i128, 1000),
+            Some(_) => self.song_us(ctx_us - self.heard_offset_us),
+        }
     }
 
     /// The context time at which song time `song_us` plays (for scheduling audio).

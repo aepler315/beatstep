@@ -11,6 +11,7 @@ import { applyInput, stepFrame } from '../../web/src/frame.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
 import { accept, cacheKey } from '../../web/src/tilesets.js';
 import { gridCells } from '../../web/src/render.js';
+import { ctxUsAt } from '../../web/src/audio.js';
 
 const songPath = process.argv[2] || 'corpus/gen/det_kit_48k.wav';
 await init({ module_or_path: readFileSync('web/pkg/mpe_wasm_bg.wasm') });
@@ -158,6 +159,28 @@ if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Ma
   assert.equal(g.body()[2], 0, 'and the player stopped');
   g.free();
   console.log(`release while paused: applied at tick ${ev.at(-1)[0]} (paused at ${pausedTick})`);
+}
+
+// Practice speed with output latency (12 sec 1, SPEC-NOTES 57d): main.js builds the Game with
+// latency plus audio offset, both context time, and stamps presses with ctxUsAt, which adds
+// the latency back on the output-timestamp path. A press made as a song time is heard reads as
+// that song time at 50 % as at 100 % speed.
+{
+  const latS = 0.2;
+  const latencyUs = 200_000;
+  for (const speed of [500, 1000]) {
+    const g = new Game(JSON.stringify(out.level), beats, JSON.stringify(out.physics), JSON.stringify({ speed_permille: speed }), latencyUs + 0);
+    const s0 = g.start_song_us();
+    g.start(150_000, s0);
+    for (const song of [s0, s0 + 1_000_000, s0 + 7_654_321]) {
+      // the sample for `song` is at the speakers at perf time 5000 ms
+      const ctx = { outputLatency: latS, baseLatency: 0, getOutputTimestamp: () => ({ contextTime: g.ctx_at(song) / 1e6, performanceTime: 5000 }) };
+      const heard = g.heard_us(ctxUsAt(ctx, 5000, latencyUs));
+      assert.ok(Math.abs(heard - song) <= 1, `${speed}: heard ${heard} for ${song}`);
+    }
+    g.free();
+  }
+  console.log('practice speed: presses read as the song time heard at 50 % and 100 %');
 }
 
 // The worker (worker.js): a file that does not decode, after one that did, is reported as an

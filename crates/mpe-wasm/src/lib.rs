@@ -129,7 +129,8 @@ fn parse(json: &str) -> Result<Value, JsValue> {
 #[wasm_bindgen]
 impl Game {
     /// `assists_json`: `{"speed_permille", "beat_cue", "auto_jump", "wide_windows"}`, any
-    /// subset; `heard_offset_us`: output latency plus the calibrated audio offset (12 sec 1).
+    /// subset; `heard_offset_us`: output latency plus the calibrated audio offset (12 sec 1),
+    /// both context time, taken off before the practice speed maps it to song time (SPEC-NOTES 57d).
     #[wasm_bindgen(constructor)]
     pub fn new(
         level_json: &str,
