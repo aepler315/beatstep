@@ -59,7 +59,7 @@ fn overflowing_tensor_shapes_are_an_error_not_a_panic() {
         b.extend(1u32.to_le_bytes());
         b.extend((head.len() as u32).to_le_bytes());
         b.extend(head.as_bytes());
-        while b.len() % 4 != 0 {
+        while !b.len().is_multiple_of(4) {
             b.push(0);
         }
         b.extend([0u8; 16]);
