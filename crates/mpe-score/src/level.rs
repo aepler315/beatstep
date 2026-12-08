@@ -1,6 +1,7 @@
 //! The parts of a generated level (`mpe.level/1`) that playing and judging need, plus the
 //! golden path re-simulated from the level's own actions.
 
+use crate::loopmap::LoopMap;
 use mpe_core::grid::{decode_rle, Grid};
 use mpe_core::time::{sample_to_tick, sample_to_us};
 use mpe_gen::config::GridKind;
@@ -190,13 +191,57 @@ impl Level {
 
     /// The nearest time of the section's action grid to `t_us`, either side (12 sec 3).
     pub fn nearest_grid_us(&self, song: &Song, section: usize, t_us: i64) -> Option<i64> {
+        self.nearest_grid_where(song, section, t_us, t_us, |_| true)
+    }
+
+    /// The nearest grid time to `t_us` as heard (13 sec 5). Without a loop, `nearest_grid_us`.
+    /// With one, the grid of `[loop_start_us, end_us)` repeats with the audio past `end_us`:
+    /// from there on a press is measured against that repeated grid, either side of a seam;
+    /// before it, against the song's own grid and the loop's first grid time heard at `end_us`.
+    /// Without grid times in the loop, the song's own grid.
+    pub fn nearest_heard_grid_us(&self, song: &Song, section: usize, t_us: i64, lp: Option<&LoopMap>) -> Option<i64> {
+        let own = self.nearest_grid_us(song, section, t_us);
+        let Some(lp) = lp else {
+            return own;
+        };
+        let (lo, hi, len) = (lp.loop_start_us, lp.end_us, lp.len_us());
+        // The audio position heard now. Past the end, a loop grid time `g` is heard at
+        // `g + (t_us − q)` for `q` one of: `a` (this pass), `a + len` (the tail before the last
+        // seam) and `a − len` (the head after the next seam). Before the end, only the head.
+        let a = lp.audio_us(t_us);
+        let (mut best, qs) = if t_us < hi {
+            (own.map(|g| ((g - t_us).abs(), g)), vec![a - len])
+        } else {
+            (None, vec![a + len, a, a - len])
+        };
+        for q in qs {
+            let Some(g) = self.nearest_grid_where(song, section, q, q.clamp(lo, hi - 1), |g| lo <= g && g < hi) else {
+                continue;
+            };
+            let heard = g + (t_us - q);
+            if best.is_none_or(|(d, _)| (heard - t_us).abs() < d) {
+                best = Some(((heard - t_us).abs(), heard));
+            }
+        }
+        best.map(|b| b.1).or(own)
+    }
+
+    /// The grid time nearest `t_us` among those `keep` accepts, from the beats around `at_us`.
+    fn nearest_grid_where(
+        &self,
+        song: &Song,
+        section: usize,
+        t_us: i64,
+        at_us: i64,
+        keep: impl Fn(i64) -> bool,
+    ) -> Option<i64> {
         let n = song.n();
         if n == 0 {
             return None;
         }
         let div = self.section_div.get(section).copied().unwrap_or(1).max(1);
-        // The beat at or before t (by sample), then candidates in that beat and its neighbours.
-        let s = mpe_core::time::us_to_sample(t_us);
+        // The beat at or before `at_us` (by sample), then candidates in that beat and its neighbours.
+        let s = mpe_core::time::us_to_sample(at_us);
         let b = song.beats.partition_point(|&x| x <= s).saturating_sub(1);
         let mut best: Option<i64> = None;
         for bb in b.saturating_sub(1)..(b + 2).min(n) {
@@ -204,7 +249,7 @@ impl Level {
             for k in 0..parts {
                 let g = if parts == 1 { song.beats[bb] } else { song.sub_sample(bb, k, parts) };
                 let g_us = sample_to_us(g);
-                if best.is_none_or(|x| (g_us - t_us).abs() < (x - t_us).abs()) {
+                if keep(g_us) && best.is_none_or(|x| (g_us - t_us).abs() < (x - t_us).abs()) {
                     best = Some(g_us);
                 }
             }

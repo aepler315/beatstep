@@ -1,7 +1,8 @@
 //! The game runtime (spec 13) in plain integer Rust, so the browser shell stays thin and the
 //! same code is tested natively: the song clock (sec 2), fixed 240 Hz stepping against song
 //! time (sec 3), input rollback (sec 3.1), resync (sec 3.2), respawn hand-off (sec 4) and the
-//! end-of-song loop (sec 5). JS only schedules audio, reads timestamps and draws.
+//! end-of-song loop (sec 5), and the visual-only state drawn at the visual offset (sec 3,
+//! 12 sec 5). JS only schedules audio, reads timestamps and draws.
 
 pub mod clock;
 
@@ -17,6 +18,9 @@ use std::collections::VecDeque;
 pub const ROLLBACK_TICKS: usize = 60;
 /// Steps per frame before the runtime asks for a resync.
 pub const MAX_STEPS: u32 = 60;
+/// Ticks the visual state reaches ahead of the simulation by prediction: 250 ms, as far as the
+/// snapshots reach behind it.
+pub const VISUAL_AHEAD_TICKS: i64 = ROLLBACK_TICKS as i64;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Advance {
@@ -48,6 +52,8 @@ pub struct Session {
     /// and respawns (sec 4).
     unreported_death: Option<(i64, i64)>,
     done: bool,
+    /// The end-of-song loop the audio plays, for judging and the replay.
+    looped: Option<LoopMap>,
     pub late_events: u32,
     pub rollbacks: u64,
     pub resimulated_ticks: u64,
@@ -70,6 +76,7 @@ impl Session {
             waiting: false,
             unreported_death: None,
             done: false,
+            looped: None,
             late_events: 0,
             rollbacks: 0,
             resimulated_ticks: 0,
@@ -106,6 +113,52 @@ impl Session {
     /// Locked during a count-in.
     pub fn locked(&self) -> bool {
         self.pl.tick < self.pl.locked_until
+    }
+
+    /// The end-of-song loop the audio plays (13 sec 5): presses during it are judged against
+    /// the beats as heard, and the replay carries it for the checker.
+    pub fn set_loop(&mut self, lp: Option<LoopMap>) {
+        self.looped = lp;
+    }
+
+    /// The state to draw for tick `tick` (13 sec 3, 12 sec 5), visual only: nothing here
+    /// changes the simulation, judging or the replay. Behind the simulation it is the kept
+    /// snapshot of that tick, or the oldest kept one when the tick is older (after a respawn,
+    /// the current state until snapshots are kept again). Ahead of it, a copy is stepped with
+    /// the buttons held now and any events already queued for those ticks, at most
+    /// `VISUAL_AHEAD_TICKS`, stopping before a death or at the goal; the copy is dropped. While
+    /// waiting for a respawn, or after the goal, nothing is predicted.
+    pub fn visual_state(&self, tick: i64) -> Player {
+        if tick < self.pl.tick {
+            return self
+                .snaps
+                .iter()
+                .find(|s| s.0.tick >= tick)
+                .map(|s| s.0.clone())
+                .unwrap_or_else(|| self.pl.clone());
+        }
+        let mut pl = self.pl.clone();
+        if self.done || self.waiting {
+            return pl;
+        }
+        let stop = tick.min(self.pl.tick + VISUAL_AHEAD_TICKS);
+        let mut queued = self.pending.clone();
+        queued.sort_by_key(|e| e[0]);
+        let mut next = 0;
+        let mut scratch = Vec::new();
+        while pl.tick < stop {
+            while next < queued.len() && queued[next][0] <= pl.tick {
+                pl.apply(queued[next]);
+                next += 1;
+            }
+            let before = pl.clone();
+            match pl.step(&self.cx, &mut scratch, None) {
+                Stepped::Died => return before,
+                Stepped::Goal => break,
+                _ => {}
+            }
+        }
+        pl
     }
 
     fn step_once(&mut self) -> Stepped {
@@ -250,6 +303,7 @@ impl Session {
         let mut r = Replay::new(&l.level_key, l.start_tick, self.recorded.clone());
         r.play_ticks = Some(self.pl.play_ticks);
         r.assists = self.cx.assists;
+        r.looped = self.looped;
         r
     }
 
@@ -273,7 +327,8 @@ impl Session {
             play_ticks: self.pl.play_ticks,
             trace: Vec::new(),
         };
-        let mut v = mpe_score::score(&self.cx.level, &self.cx.song, &run, self.cx.assists);
+        let mut v =
+            mpe_score::score_with_loop(&self.cx.level, &self.cx.song, &run, self.cx.assists, self.looped.as_ref());
         if self.late_events > 0 {
             v["late_events"] = self.late_events.into();
         }
