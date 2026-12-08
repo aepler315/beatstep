@@ -101,6 +101,9 @@ pub struct Runner {
     pub start_tick: i64,
     xs: Vec<i64>,
     speed: i64,
+    /// Velocity at the last simulated tick; below `speed` when the acceleration outlasts `xs`.
+    vx: i64,
+    accel: i64,
 }
 
 impl Runner {
@@ -116,7 +119,7 @@ impl Runner {
                 break;
             }
         }
-        Runner { start_tick, xs, speed: p.run_speed as i64 }
+        Runner { start_tick, xs, speed: p.run_speed as i64, vx: b.vx as i64, accel: p.ground_accel as i64 }
     }
 
     pub fn x(&self, t: i64) -> i64 {
@@ -126,10 +129,26 @@ impl Runner {
         }
         let last = self.xs.len() as i64 - 1;
         if k <= last {
-            self.xs[k as usize]
-        } else {
-            self.xs[last as usize] + self.speed * (k - last)
+            return self.xs[k as usize];
         }
+        let x0 = self.xs[last as usize];
+        let i = k - last;
+        if self.vx >= self.speed {
+            return x0 + self.speed * i;
+        }
+        // Still accelerating on flat ground: tick j after the last one moves by
+        // `min(vx + j·accel, speed)`, exactly as `step` does (10 sec 2.1).
+        if self.accel <= 0 {
+            return x0 + self.vx * i;
+        }
+        let ramp = |n: i64| -> i128 {
+            let n = n as i128;
+            self.vx as i128 * n + self.accel as i128 * n * (n + 1) / 2
+        };
+        // First tick that reaches `speed`.
+        let m = (self.speed - self.vx + self.accel - 1) / self.accel;
+        let dx = if i < m { ramp(i) } else { ramp(m - 1) + self.speed as i128 * (i - m + 1) as i128 };
+        (x0 as i128 + dx).clamp(i64::MIN as i128, i64::MAX as i128) as i64
     }
 
     pub fn col(&self, t: i64) -> i64 {
