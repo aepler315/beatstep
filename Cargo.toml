@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/mpe-core", "crates/mpe-cli", "crates/mpe-wasm"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.dependencies]
+# libm is pinned exactly: upgrading it is a breaking change to every analysis version (spec 04 sec 2, DET-07).
+libm = "=0.2.16"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+mpe-core = { path = "crates/mpe-core" }
+
+[profile.release]
+# Determinism: no fast-math exists in Rust; keep overflow checks so integer modules trap instead of wrapping silently.
+overflow-checks = true
+codegen-units = 1
+lto = "thin"
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,103 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rules-and-schemas:
+    name: schemas, vectors, determinism rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "jsonschema>=4.18"
+      - name: CORE-01 schemas and fixtures
+        run: python3 -I tools/validate_schemas.py corpus/fixtures
+      - name: Regenerated vectors and fixtures match the committed files
+        run: |
+          (cd spec/reference && python3 -I make_vectors.py)
+          python3 -I tools/gen_core_extra.py
+          python3 -I tools/make_fixtures.py
+          git diff --exit-code
+      - name: DET-07 / DET-08 static guards
+        run: python3 -I tools/check_determinism_rules.py
+
+  native:
+    name: native ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # aarch64-apple-darwin runs on macos-14. macOS minutes count 10x against a private repo's free
+        # Actions quota, so that leg runs on pushes to main, the weekly schedule and manual runs, not on PRs.
+        include: ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
+          || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"macos-14","target":"aarch64-apple-darwin"}]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (release profile)
+        run: cargo test --workspace --release --locked
+      - name: Spec vectors
+        run: cargo run --release --locked -p mpe-cli -- vectors spec/vectors
+      - name: Determinism check
+        run: cargo run --release --locked -p mpe-cli -- determinism-check corpus/manifest.json > det-${{ matrix.target }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: det-${{ matrix.target }}
+          path: det-${{ matrix.target }}.txt
+
+  wasm:
+    name: wasm32 in Node
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build wasm
+        run: |
+          cargo build --release --locked -p mpe-wasm --target wasm32-unknown-unknown
+          wasm-bindgen --target nodejs --out-dir target/wasm-node target/wasm32-unknown-unknown/release/mpe_wasm.wasm
+      - name: Determinism check in wasm
+        run: node tools/wasm/determinism-node.mjs target/wasm-node corpus/manifest.json > det-wasm32-node.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: det-wasm32-node
+          path: det-wasm32-node.txt
+
+  compare:
+    name: DET outputs identical across targets
+    needs: [native, wasm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: det
+          merge-multiple: true
+      - name: Diff every target against x86-64
+        run: |
+          ls -l det
+          status=0
+          for f in det/*.txt; do
+            if ! diff -u det/det-x86_64-unknown-linux-gnu.txt "$f"; then status=1; fi
+          done
+          exit $status
