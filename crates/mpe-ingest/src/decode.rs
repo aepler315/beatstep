@@ -84,8 +84,8 @@ pub fn decode_capped(bytes: &[u8], ext_hint: Option<&str>, max_samples: u64) -> 
     let container = container_name(format.format_info().short_name);
     let track =
         format.default_track(TrackType::Audio).ok_or_else(|| DecodeFailure::Unsupported("no audio track".into()))?;
-    let track_id = track.id;
-    let expected_frames = track.num_frames;
+    let mut track_id = track.id;
+    let mut expected_frames = track.num_frames;
     let params = track
         .codec_params
         .as_ref()
@@ -111,7 +111,35 @@ pub fn decode_capped(bytes: &[u8], ext_hint: Option<&str>, max_samples: u64) -> 
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
-            Err(Error::ResetRequired) => break,
+            // A chained Ogg file starts its next stream here. Carry on with that stream's audio
+            // track when its rate and channels match; otherwise keep what we have, marked
+            // partial (SPEC-NOTES 24i).
+            Err(Error::ResetRequired) => {
+                let next = format.default_track(TrackType::Audio).and_then(|t| {
+                    let p = t.codec_params.as_ref()?.audio()?.clone();
+                    Some((t.id, t.num_frames, p))
+                });
+                let Some((id, n, p)) = next else {
+                    partial = true;
+                    break;
+                };
+                let same = p.sample_rate.is_none_or(|r| rate == 0 || r == rate)
+                    && p.channels.as_ref().is_none_or(|c| channels == 0 || c.count() == channels);
+                match (same, symphonia::default::get_codecs().make_audio_decoder(&p, &AudioDecoderOptions::default())) {
+                    (true, Ok(d)) => {
+                        decoder = d;
+                        track_id = id;
+                        // The stated length now covers every stream so far.
+                        let got = (data.len() / channels.max(1)) as u64;
+                        expected_frames = n.map(|n| got + n);
+                        continue;
+                    }
+                    _ => {
+                        partial = true;
+                        break;
+                    }
+                }
+            }
             Err(_) => {
                 partial = true;
                 break;

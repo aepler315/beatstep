@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { applyInput, stepFrame } from './frame.js';
+import { applyInput, beatAt, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -67,6 +67,10 @@ const settings = {
   },
 };
 
+// Generation and tileset changes wait for boot: until it ends there is no renderer, and the
+// default tileset it installs would replace one picked meanwhile (SPEC-NOTES 57h).
+let ready = null;
+
 async function boot() {
   await init();
   $('version').textContent = core_version();
@@ -120,6 +124,7 @@ $('file').addEventListener('change', async (e) => {
 });
 
 async function generate() {
+  await ready;
   if (!state.song) return;
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
@@ -207,6 +212,7 @@ $('sharefile').addEventListener('change', async (e) => {
     return;
   }
   try {
+    await ready; // the shared level needs the renderer boot makes
     const current = epochs.shareOpened();
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'share_import', bytes }, [bytes]);
@@ -258,21 +264,6 @@ function phraseStartsUs(beats, st) {
     .map((p) => bars[p.start_bar])
     .filter(Boolean)
     .map((bar) => Math.round((b[Math.min(bar.start_beat, b.length - 1)] * 1e6) / SR));
-}
-
-function beatAt(beats, songUs) {
-  const b = beats.beats;
-  const s = (songUs * SR) / 1e6;
-  let lo = 0;
-  let hi = b.length - 1;
-  if (!b.length || s < b[0]) return 0;
-  while (lo < hi) {
-    const m = (lo + hi + 1) >> 1;
-    if (b[m] <= s) lo = m;
-    else hi = m - 1;
-  }
-  const next = b[lo + 1] ?? b[lo] + (b[lo] - (b[lo - 1] ?? b[lo] - SR / 2));
-  return lo + (s - b[lo]) / Math.max(1, next - b[lo]);
 }
 
 async function play() {
@@ -402,7 +393,10 @@ async function play() {
     const visualUs = Number($('visual').value) * 1000 || 0;
     const shown = game.heard_us(now) + visualUs;
     const fade = game.waiting_for_respawn() ? (performance.now() - deathAt) / 300 : 0;
-    state.renderer.draw(game.visual_body(now, visualUs), beatAt(song.beatsV, shown), shown, { fade, cue: assists.beat_cue });
+    // The beat cue and beat animations follow the audio, which repeats the last phrase past
+    // the song's end; simulation and judging keep song time (SPEC-NOTES 57h).
+    const heardBeat = beatAt(song.beatsV, game.audio_us(shown));
+    state.renderer.draw(game.visual_body(now, visualUs), heardBeat, shown, { fade, cue: assists.beat_cue });
     $('hud').textContent = `deaths ${game.body()[8]}`;
     requestAnimationFrame(tick);
   };
@@ -422,6 +416,7 @@ function showReport(rep, replay) {
 
 // `url`: the https:// address it was fetched from, kept in shares ('' for a file).
 async function useTileset(r, url) {
+  await ready;
   const warn = (r.diagnostics || []).filter((d) => d.level !== 'info').map((d) => d.code);
   if (!r.ok) {
     status(`That tileset was not used: ${warn.join(', ') || 'it did not load'}.`);
@@ -477,4 +472,5 @@ $('taptest').addEventListener('click', async () => {
   }
 });
 
-boot();
+ready = boot();
+ready.catch((err) => status(`The engine did not start: ${err.message || err}`));

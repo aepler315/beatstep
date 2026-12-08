@@ -44,7 +44,8 @@ fn tempo_double(g: &mut Grid) {
         if i + 1 < n {
             // Only insert a midpoint strictly between its neighbours, so beats stay strictly
             // increasing when two beats are 1 sample apart (SPEC-NOTES).
-            let m = (g.beats[i] + g.beats[i + 1]).div_euclid(2);
+            // Summed in i128, so samples near i64::MAX from an imported share cannot overflow.
+            let m = ((g.beats[i] as i128 + g.beats[i + 1] as i128).div_euclid(2)) as i64;
             if m > g.beats[i] && m < g.beats[i + 1] {
                 b.push(m);
                 c.push(g.conf.get(i).copied().unwrap_or(0));
@@ -65,20 +66,26 @@ fn tempo_halve(g: &mut Grid, phase: i64) {
     g.beats = kept.iter().map(|&i| old[i]).collect();
     g.conf = kept.iter().map(|&i| g.conf.get(i).copied().unwrap_or(0)).collect();
     g.inten = kept.iter().map(|&i| g.inten.get(i).copied().unwrap_or(0)).collect();
-    // Each downbeat maps to the nearest kept beat in time, the earlier on ties.
+    // Each downbeat maps to the nearest kept beat in time, the earlier on ties. Kept beats are
+    // in order, so a binary search finds the two neighbours of each downbeat (SPEC-NOTES 24g).
+    let kb = &g.beats;
     g.down = g
         .down
         .iter()
         .filter_map(|&d| {
-            let t = *old.get(d as usize)?;
-            let mut best: Option<(i64, usize)> = None;
-            for (j, &k) in kept.iter().enumerate() {
-                let dist = (old[k] - t).abs();
-                if best.is_none_or(|(bd, _)| dist < bd) {
-                    best = Some((dist, j));
-                }
+            let t = *old.get(usize::try_from(d).ok()?)?;
+            if kb.is_empty() {
+                return None;
             }
-            best.map(|(_, j)| j as i64)
+            let hi = kb.partition_point(|&x| x < t);
+            let after = (hi < kb.len()).then_some(hi);
+            // The first of any equal beats before `t`, as a left-to-right scan would pick.
+            let before = hi.checked_sub(1).map(|j| kb.partition_point(|&x| x < kb[j]));
+            match (before, after) {
+                (Some(b), Some(a)) => Some(if t.abs_diff(kb[b]) <= kb[a].abs_diff(t) { b } else { a } as i64),
+                (Some(b), None) => Some(b as i64),
+                (None, a) => a.map(|a| a as i64),
+            }
         })
         .collect();
     g.norm_down();
@@ -91,7 +98,7 @@ fn set_meter(g: &mut Grid, meter: i64, from_bar: i64) {
     let mut x = start;
     while x < g.beats.len() as i64 {
         d.push(x);
-        x += meter;
+        x = x.saturating_add(meter);
     }
     g.down = d;
     g.norm_down();
@@ -103,7 +110,7 @@ fn nudge(xs: &[i64], s: i64) -> Vec<usize> {
     let mut keep = Vec::new();
     let mut prev: Option<i64> = None;
     for (i, &x) in xs.iter().enumerate() {
-        let v = (x + s).max(0);
+        let v = x.saturating_add(s).max(0);
         if prev.is_none_or(|p| v > p) {
             keep.push(i);
             prev = Some(v);
@@ -118,7 +125,7 @@ fn nudge_all(art: &mut Value, g: &mut Grid, s: i64) {
     for (j, &i) in keep.iter().enumerate() {
         remap[i] = j as i64;
     }
-    g.beats = keep.iter().map(|&i| (g.beats[i] + s).max(0)).collect();
+    g.beats = keep.iter().map(|&i| g.beats[i].saturating_add(s).max(0)).collect();
     g.conf = keep.iter().map(|&i| g.conf.get(i).copied().unwrap_or(0)).collect();
     g.inten = keep.iter().map(|&i| g.inten.get(i).copied().unwrap_or(0)).collect();
     g.down = g.down.iter().filter_map(|&d| remap.get(d as usize).copied().filter(|&r| r >= 0)).collect();
@@ -130,13 +137,13 @@ fn nudge_all(art: &mut Value, g: &mut Grid, s: i64) {
         .unwrap_or_default();
     let t: Vec<i64> = on.iter().map(|p| p.0).collect();
     let k = nudge(&t, s);
-    art["onsets"] = Value::Array(k.iter().map(|&i| json!([(on[i].0 + s).max(0), on[i].1])).collect());
+    art["onsets"] = Value::Array(k.iter().map(|&i| json!([on[i].0.saturating_add(s).max(0), on[i].1])).collect());
     let fr: Vec<Value> = art["free_regions"]
         .as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|p| {
-                    let (x, y) = ((p[0].as_i64()? + s).max(0), (p[1].as_i64()? + s).max(0));
+                    let (x, y) = (p[0].as_i64()?.saturating_add(s).max(0), p[1].as_i64()?.saturating_add(s).max(0));
                     if y > x {
                         Some(json!([x, y]))
                     } else {
@@ -176,7 +183,7 @@ pub fn apply(beats: &Value, ovr: &Value) -> Outcome<Value> {
             Some("tempo_halve") => tempo_halve(&mut g, op["phase"].as_i64().unwrap_or(0).clamp(0, 1)),
             Some("shift_downbeat") => {
                 let k = op["beats"].as_i64().unwrap_or(0);
-                g.down = g.down.iter().map(|d| d + k).collect();
+                g.down = g.down.iter().map(|d| d.saturating_add(k)).collect();
                 g.norm_down();
             }
             Some("set_meter") => {

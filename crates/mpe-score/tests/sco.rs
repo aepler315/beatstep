@@ -309,6 +309,13 @@ fn sco06c_oversized_imported_levels_are_refused() {
     let mut level = f.level.clone();
     level["zones"][0]["section"] = (1u64 << 40).into();
     assert!(Level::from_json(&level).err().unwrap().contains("past the number of zones"));
+    // u64::MAX used to overflow `max + 1` before the zone count check.
+    let mut level = f.level.clone();
+    level["zones"][0]["section"] = u64::MAX.into();
+    assert!(Level::from_json(&level).err().unwrap().contains("past the number of zones"));
+    let mut level = f.level.clone();
+    level["actions"][0]["section"] = (-1i64).into();
+    assert!(Level::from_json(&level).err().unwrap().contains("out of range"));
     assert!(Level::from_json(&f.level).is_ok());
 }
 
