@@ -87,11 +87,7 @@ pub fn pairwise_sum(xs: &[f32]) -> f32 {
     while blocks.len() > 1 {
         let mut next = Vec::with_capacity(blocks.len().div_ceil(2));
         for pair in blocks.chunks(2) {
-            next.push(if pair.len() == 2 {
-                pair[0] + pair[1]
-            } else {
-                pair[0]
-            });
+            next.push(if pair.len() == 2 { pair[0] + pair[1] } else { pair[0] });
         }
         blocks = next;
     }

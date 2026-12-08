@@ -14,17 +14,13 @@ pub fn core_version() -> String {
 /// Determinism lines for `[[name, artifactJson], ...]` (same function the native CLI calls).
 #[wasm_bindgen]
 pub fn determinism_lines(fixtures_json: &str) -> Result<String, JsValue> {
-    let v: Value =
-        serde_json::from_str(fixtures_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let v: Value = serde_json::from_str(fixtures_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let mut fixtures = Vec::new();
-    for pair in v
-        .as_array()
-        .ok_or_else(|| JsValue::from_str("expected an array of [name, artifact]"))?
-    {
+    for pair in v.as_array().ok_or_else(|| JsValue::from_str("expected an array of [name, artifact]"))? {
         let name = pair[0].as_str().unwrap_or("").to_string();
         fixtures.push((name, pair[1].clone()));
     }
-    Ok(selftest::determinism_lines(&fixtures).join("\n"))
+    Ok(selftest::determinism_lines_with(mpe_physics::selftest::physics_lines(), &fixtures).join("\n"))
 }
 
 /// Check `vectors/detcore.json` content. Returns a JSON array of failure messages.
@@ -39,4 +35,24 @@ pub fn check_detcore_vectors(json: &str) -> Result<String, JsValue> {
 pub fn content_id(json: &str) -> Result<String, JsValue> {
     let v: Value = serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
     mpe_core::content_id(&v).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Run `n` physics ticks on the sample level (for the wasm performance check). Returns the final x.
+#[wasm_bindgen]
+pub fn bench_physics(n: u32) -> f64 {
+    use mpe_physics::sim::{step, Body, GridWorld, Input};
+    let p = mpe_physics::default_profile();
+    let g = mpe_physics::selftest::sample_grid();
+    let w = GridWorld::new(&g);
+    let mut r = mpe_core::Pcg32::new(1, 2);
+    let inputs: Vec<Input> =
+        (0..4096).map(|_| Input { left: r.below(8) == 0, right: r.below(4) != 0, jump: r.below(5) == 0 }).collect();
+    let mut b = Body::new(mpe_physics::U, 0, true);
+    for i in 0..n {
+        step(&mut b, &p, &w, inputs[(i & 4095) as usize]);
+        if b.dead {
+            b = Body::new(mpe_physics::U, 0, true);
+        }
+    }
+    b.x as f64
 }

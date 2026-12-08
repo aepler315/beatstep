@@ -21,12 +21,7 @@ pub struct Diag {
 
 impl Diag {
     pub fn new(level: Level3, code: &str, message: impl Into<String>) -> Self {
-        Diag {
-            level,
-            code: code.to_string(),
-            message: message.into(),
-            path: String::new(),
-        }
+        Diag { level, code: code.to_string(), message: message.into(), path: String::new() }
     }
     pub fn error(code: &str, message: impl Into<String>) -> Self {
         Self::new(Level3::Error, code, message)
@@ -54,10 +49,7 @@ pub struct Outcome<T> {
 
 impl<T> Outcome<T> {
     pub fn ok(value: T, diags: Diagnostics) -> Self {
-        Outcome {
-            value: Some(value),
-            diags,
-        }
+        Outcome { value: Some(value), diags }
     }
     pub fn fail(diags: Diagnostics) -> Self {
         debug_assert!(diags.iter().any(|d| d.level == Level3::Error));

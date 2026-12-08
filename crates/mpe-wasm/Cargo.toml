@@ -10,5 +10,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 mpe-core.workspace = true
+mpe-physics.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"

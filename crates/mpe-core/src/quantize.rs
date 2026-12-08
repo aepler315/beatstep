@@ -11,10 +11,7 @@ use crate::HOP;
 pub const NAN_CODE: &str = "CORE_NAN_QUANTIZED";
 
 fn nan_hit(diags: &mut Diagnostics, what: &str) {
-    diags.push(Diag::error(
-        NAN_CODE,
-        format!("NaN reached quantization in {what}; mapped to 0"),
-    ));
+    diags.push(Diag::error(NAN_CODE, format!("NaN reached quantization in {what}; mapped to 0")));
 }
 
 pub fn quantize_permille(x: f32, lo: f32, hi: f32, diags: &mut Diagnostics) -> u16 {
@@ -25,14 +22,7 @@ pub fn quantize_q16(x: f32, lo: f32, hi: f32, diags: &mut Diagnostics) -> u16 {
     quantize_scaled(x, lo, hi, 65535.0, diags, "quantize_q16") as u16
 }
 
-fn quantize_scaled(
-    x: f32,
-    lo: f32,
-    hi: f32,
-    scale: f32,
-    diags: &mut Diagnostics,
-    what: &str,
-) -> u32 {
+fn quantize_scaled(x: f32, lo: f32, hi: f32, scale: f32, diags: &mut Diagnostics, what: &str) -> u32 {
     let v = (x - lo) / (hi - lo) * scale;
     if v.is_nan() {
         nan_hit(diags, what);
