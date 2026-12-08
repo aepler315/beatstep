@@ -98,6 +98,14 @@ jobs:
         run: python3 -I corpus/scripts/pulse.py corpus/gen --set determinism
       - name: Determinism check in wasm (and physics speed)
         run: MPE_BENCH=1 node tools/wasm/determinism-node.mjs target/wasm-node corpus/manifest.json > det-wasm32-node.txt
+      - name: Same check with wasm SIMD (simd128) must give identical lines; neural speed both ways (report)
+        run: |
+          RUSTFLAGS="-C target-feature=+simd128" cargo build --release --locked -p mpe-wasm --target wasm32-unknown-unknown --target-dir target/simd
+          wasm-bindgen --target nodejs --out-dir target/wasm-node-simd target/simd/wasm32-unknown-unknown/release/mpe_wasm.wasm
+          node tools/wasm/determinism-node.mjs target/wasm-node-simd corpus/manifest.json > det-wasm32-simd.txt
+          diff -u det-wasm32-node.txt det-wasm32-simd.txt
+          node tools/wasm/nn-bench.mjs target/wasm-node 10
+          node tools/wasm/nn-bench.mjs target/wasm-node-simd 10
       - uses: actions/upload-artifact@v4
         with:
           name: det-wasm32-node
@@ -130,6 +138,34 @@ jobs:
         with:
           name: beat-eval
           path: beat-eval.json
+
+  nn-parity:
+    name: neural tier against the numpy reference (BEAT-11, BEAT-12 stand-in)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy>=2"
+      - run: cargo build --release --locked -p mpe-cli
+      - name: Render the gate tracks
+        run: python3 -I corpus/scripts/pulse.py "$RUNNER_TEMP/pulse" --set gates
+      - name: Port's log-mel and logits with random weights shaped like the small model
+        run: |
+          target/release/mpe-cli nn-random-weights "$RUNNER_TEMP/rand.mpnn" 32 32 128 6 1
+          target/release/mpe-cli nn-activations "$RUNNER_TEMP/rand.mpnn" "$RUNNER_TEMP/pulse/meter_3_kit.wav" "$RUNNER_TEMP/act.json" "$RUNNER_TEMP/pcm.f32"
+      - name: Parity with the reference written from the official code (39 s, two chunks)
+        run: python3 -I tools/nn/reference.py "$RUNNER_TEMP/rand.mpnn" "$RUNNER_TEMP/pcm.f32" "$RUNNER_TEMP/act.json"
+      - name: Checkpoint converter round trip through a torch-layout checkpoint
+        run: python3 -I tools/nn/convert_beat_this.py --self-test "$RUNNER_TEMP/rand.mpnn"
+      - name: A weights file with the wrong hash is refused (BEAT-11)
+        run: |
+          if MPE_NN_WEIGHTS="$RUNNER_TEMP/rand.mpnn" MPE_NN_SHA256=0000 target/release/mpe-cli analyze "$RUNNER_TEMP/pulse/meter_3_kit.wav" > /dev/null; then
+            echo "a wrong hash was accepted"; exit 1
+          fi
 
   fingerprint-eval:
     name: fingerprint, version and alignment reports (FP-03..07, ALN-03)

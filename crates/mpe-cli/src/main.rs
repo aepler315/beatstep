@@ -2,6 +2,7 @@
 
 mod fuzz;
 mod gen;
+mod nn;
 mod tiles;
 
 use mpe_core::selftest;
@@ -17,8 +18,9 @@ commands:
   bench-physics                           physics ticks per second on a sample level
   ingest <audio file>                     decode to canonical PCM; print AudioMeta and PCM hashes
   analyze <audio file> [out.json] [structure.json]
-                                          ingest + classic beat analysis; print the BeatArtifact;
-                                          with a second path, also write the StructureArtifact
+                                          ingest + beat analysis; print the BeatArtifact;
+                                          with a second path, also write the StructureArtifact;
+                                          MPE_NN_WEIGHTS=<file.mpnn> uses the neural tier
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
   fingerprint <audio file> [excerpt.json] print the fingerprint artifact; optionally write the excerpt
   match <audio file> <fingerprint.json>   match a file against a fingerprint or excerpt (07 sec 6)
@@ -39,6 +41,11 @@ commands:
                                           a level for a live recording that keeps the
                                           studio level's moves where the versions align (10 sec 7)
   gen-sweep <fixtures dir> <salts>        generation sweep over fixture and synthetic songs (GEN-05)
+  nn-random-weights <out.mpnn> [stem head dim layers seed]
+                                          write random weights shaped like Beat This (tests, timing)
+  nn-activations <weights.mpnn> <audio> <out.json> [pcm.f32]
+                                          dump the log-mel and the beat/downbeat logits for the
+                                          parity reference (tools/nn/reference.py)
   id <file.json>                          print the content id of a JSON artifact
   jcs <file.json>                         print the RFC 8785 canonical form of a JSON artifact
 ";
@@ -108,6 +115,8 @@ fn main() -> ExitCode {
             (Ok(d), Ok(salt)) => cmd_gen_live(&args[1], &args[2], d, salt, args.get(5)),
             _ => Err("gen-live needs a difficulty (1 to 5) and a whole-number salt".into()),
         },
+        Some("nn-random-weights") => nn::cmd_random(&args),
+        Some("nn-activations") => nn::cmd_activations(&args),
         Some("pack-tileset") => tiles::cmd_pack(&args),
         Some("tileset") => tiles::cmd_tileset(&args),
         Some("skin") => tiles::cmd_skin(&args),
@@ -257,7 +266,14 @@ fn cmd_analyze(path: &str, out: Option<&String>, st_out: Option<&String>) -> Res
     let Some(ing) = ing.value else {
         return Err(format!("{path}: {}", serde_json::to_string(&ing.diags).unwrap()));
     };
-    let r = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
+    // MPE_NN_WEIGHTS=<file.mpnn> selects the neural tier (05 sec 7); classic stays the default.
+    let model = nn::from_env()?;
+    let params =
+        mpe_beat::BeatParams { tier: if model.is_some() { mpe_beat::Tier::Neural } else { mpe_beat::Tier::Classic } };
+    let r = mpe_beat::analyze_beats_with(&ing.canonical, &params, model.as_ref());
+    for d in &r.diags {
+        eprintln!("{path}: {} {}", d.code, d.message);
+    }
     let t2 = t0.elapsed().as_secs_f64() - t1;
     let a = r.value.ok_or_else(|| format!("{path}: {}", serde_json::to_string(&r.diags).unwrap()))?;
     eprintln!("{path}: decode {t1:.2} s, beats {t2:.2} s, tuning {:.1} cents", a.tuning_cents);

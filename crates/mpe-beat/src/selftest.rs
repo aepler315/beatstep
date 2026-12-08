@@ -20,3 +20,19 @@ pub fn audio_lines(name: &str, bytes: &[u8]) -> Vec<String> {
     });
     out
 }
+
+/// Neural-tier determinism line (DET-05): a small model with seeded random weights through
+/// the whole neural path (log-mel, network, chunking, peaks, meter), so native and wasm must
+/// agree on every bit. The weights detect nothing; the line checks arithmetic only.
+pub fn nn_line(name: &str, a: &mpe_ingest::CanonicalAudio) -> String {
+    let shape = crate::nn::weights::Shape { stem_dim: 16, head_dim: 16, transformer_dim: 64, n_layers: 2 };
+    let bytes = crate::nn::weights::random("determinism", shape, 5);
+    let model = crate::nn::Weights::parse(&bytes).and_then(|w| crate::nn::BeatThis::from_weights(&w));
+    let id = model.ok().and_then(|m| {
+        let p = crate::BeatParams { tier: crate::Tier::Neural };
+        crate::analyze_beats_with(a, &p, Some(&m))
+            .value
+            .map(|x| x.artifact["id"].as_str().unwrap_or("none").to_string())
+    });
+    format!("audio {name} nn-beats {}", id.unwrap_or_else(|| "none".into()))
+}

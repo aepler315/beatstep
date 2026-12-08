@@ -55,6 +55,12 @@ pub fn atan2f(y: f32, x: f32) -> f32 {
 pub fn floorf(x: f32) -> f32 {
     libm::floorf(x)
 }
+pub fn log1pf(x: f32) -> f32 {
+    libm::log1pf(x)
+}
+pub fn erff(x: f32) -> f32 {
+    libm::erff(x)
+}
 pub fn sqrtf(x: f32) -> f32 {
     libm::sqrtf(x)
 }
@@ -103,6 +109,30 @@ pub fn seq_sum(xs: &[f32]) -> f32 {
     s
 }
 
+/// `e^x` for every element, in place: an inlined `f32` kernel (range reduction by `ln 2` in
+/// two parts, a degree-6 polynomial, scaling by building the exponent bits) written with plain
+/// multiplies, adds and integer bit operations, so it gives the same bits on every target and
+/// vectorizes. Inputs are clamped to `[-87, 88]` first, so very negative inputs give about
+/// `1.6e-38` rather than 0. Relative error below 2·10⁻⁷. For bulk use in neural inference
+/// (softmax); everything else uses `expf`.
+pub fn exp_slice_f32(xs: &mut [f32]) {
+    const LOG2E: f32 = core::f32::consts::LOG2_E;
+    const LN2_HI: f32 = 0.693_145_75;
+    const LN2_LO: f32 = 1.428_606_8e-6;
+    const SHIFT: f32 = 12_582_912.0; // 1.5·2^23: adding it rounds to an integer
+    for x in xs.iter_mut() {
+        let c = x.clamp(-87.0, 88.0);
+        let t = c * LOG2E + SHIFT;
+        let ni = (t.to_bits() as i32).wrapping_sub(0x4B40_0000);
+        let n = t - SHIFT;
+        let r = (c - n * LN2_HI) - n * LN2_LO;
+        let p = 1.0
+            + r * (1.0
+                + r * (0.5 + r * (0.166_666_67 + r * (0.041_666_668 + r * (0.008_333_334 + r * 0.001_388_889)))));
+        *x = p * f32::from_bits(((ni + 127) as u32) << 23);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +149,15 @@ mod tests {
         let v: Vec<f32> = (1..=20).map(|x| x as f32).collect();
         assert_eq!(pairwise_sum(&v), 210.0);
         assert_eq!(pairwise_sum(&[]), 0.0);
+    }
+
+    #[test]
+    fn exp_slice_matches_expf() {
+        let mut xs: Vec<f32> = (0..20_000).map(|i| -100.0 + i as f32 * 0.0095).collect();
+        let want: Vec<f32> = xs.iter().map(|&x| super::expf(x.clamp(-87.0, 88.0))).collect();
+        super::exp_slice_f32(&mut xs);
+        for (g, w) in xs.iter().zip(&want) {
+            assert!(((g - w) / w).abs() < 4e-7, "{g} vs {w}");
+        }
     }
 }

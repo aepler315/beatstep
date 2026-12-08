@@ -50,5 +50,6 @@ pub fn audio_lines(name: &str, bytes: &[u8]) -> Vec<String> {
         }
         None => out.push(format!("audio {name} beats none")),
     }
+    out.push(mpe_beat::selftest::nn_line(name, &ing.canonical));
     out
 }
