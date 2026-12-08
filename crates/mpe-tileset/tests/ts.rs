@@ -893,6 +893,70 @@ fn collision_tiles_without_an_atlas_image_take_the_default_art() {
 }
 
 #[test]
+fn a_tile_naming_no_atlas_stays_undrawable_after_the_default_atlases_are_appended() {
+    // spikes name atlas 1 in a package with one atlas: appending the default atlases must not
+    // make index 1 resolve to the default art, whose rects it was never clipped against
+    let g = grid(&["........", "..^^.^..", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let mut m = minimal();
+    m["tiles"][1]["atlas"] = json!(1);
+    let bytes = package(&m, &[]);
+    let mut ts = load(&bytes).value.unwrap();
+    assert!(!ts.drawable(ts.tile("spikes").unwrap()));
+    let roles = ts.fill_missing_roles(&load(&default_pkg()).value.unwrap());
+    assert!(roles.contains(&mpe_tileset::Role::Hazard));
+    assert!(ts.atlases.len() > 1);
+    assert!(!ts.drawable(ts.tile("spikes").unwrap()), "still names no atlas");
+    let s = mpe_tileset::skin::skin_package(&lv, &bytes, &default_pkg()).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+    for i in [8 + 2, 8 + 3, 8 + 5] {
+        let k = &pal[col[i] as usize];
+        assert!(k.starts_with(mpe_tileset::Tileset::FILL_PREFIX), "cell {i}: {k}");
+    }
+}
+
+#[test]
+fn autotile_variants_without_art_fall_back_to_the_base_tile() {
+    // every ground variant names a tile on an atlas that does not decode: the cells use the
+    // drawable base tile instead of invisible variants
+    let g = grid(&["........", "..##....", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let mut m = minimal();
+    m["atlases"].as_array_mut().unwrap().push(json!({"file": "broken.png"}));
+    let mut map = serde_json::Map::new();
+    for mask in 0..16 {
+        map.insert(mask.to_string(), json!("ground_v"));
+    }
+    m["tiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "ground_v", "role": "solid", "atlas": 1, "rect": [0, 0, 16, 16]}));
+    m["autotile"] = json!({"ground": {"mode": "bitmask4", "map": map}});
+    let bytes = package(&m, &[("broken.png", b"not a png".to_vec())]);
+    let ts = load(&bytes).value.unwrap();
+    assert!(!ts.drawable(ts.tile("ground_v").unwrap()) && ts.drawable(ts.tile("ground").unwrap()));
+    for s in
+        [skin(&lv, &ts).value.unwrap(), mpe_tileset::skin::skin_package(&lv, &bytes, &default_pkg()).value.unwrap()]
+    {
+        let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+        let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+        for (i, &c) in col.iter().enumerate().filter(|(_, &c)| c != 0) {
+            assert_eq!(pal[c as usize], "ground", "cell {i}");
+        }
+        assert_eq!(col.iter().filter(|&&c| c != 0).count(), 10);
+    }
+}
+
+#[test]
 fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     // an accepted block: terminal fall clamps to 1 unit/tick and run speed to its cap, so the full
     // jump is airborne about 655 million ticks and air × run speed × 1000 passed i64::MAX
