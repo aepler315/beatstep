@@ -58,7 +58,7 @@ pub fn cmd_activations(args: &[String]) -> Result<(), String> {
         return Err("nn-activations needs a weights file, an audio file and an output path".into());
     };
     let model = load(wp)?;
-    let pcm = crate::canonical(ap)?;
+    let pcm = crate::canonical(ap)?.pcm;
     if let Some(pp) = args.get(4) {
         let raw: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(pp, raw).map_err(|e| format!("{pp}: {e}"))?;
