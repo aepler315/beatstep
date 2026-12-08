@@ -278,7 +278,7 @@ fn sco06b_free_zone_at_a_section_end_leaves_the_rest_judged() {
         .collect();
     assert!(!judged.is_empty());
     assert!(judged.iter().all(|&i| l.actions[i].judged), "section 1's judged jumps stay judged");
-    assert_eq!(l.section_free[1], false);
+    assert!(!l.section_free[1]);
 }
 
 #[test]
