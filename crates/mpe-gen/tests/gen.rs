@@ -443,3 +443,96 @@ fn runner_matches_physics_for_slow_acceleration() {
         }
     }
 }
+
+/// Imported structure counts and indexes are bounded against the arrays they index while still
+/// `u64`, because `as usize` truncates on 32-bit targets (2^32 would become 0 in wasm32). Each
+/// huge value resolves exactly like the bounded one. A phrase of `u64::MAX` bars overflowed
+/// `start_bar + bars` before.
+#[test]
+fn structure_counts_bounded_before_usize() {
+    use mpe_gen::plan::{bounded, sections, Song};
+    use serde_json::json;
+    assert_eq!(bounded(1 << 32, 3), 3);
+    assert_eq!(bounded(u64::MAX, 0), 0);
+    assert_eq!(bounded(2, 5), 2);
+    let b = synth_beats(120, 64, 1, &[]);
+    let song = Song::from_beats(&b);
+    // 16 bars of 4/4, 4 phrases of 4 bars, sections A (phrases 0, 1) and B (phrases 2, 3).
+    let base = synth_structure(64, "AB", 2, &[]);
+    let with = |path: &[&str], i: usize, v: Value| {
+        let mut s = base.clone();
+        s[path[0]][i][path[1]] = v;
+        s
+    };
+    let secs = |s: &Value| format!("{:?}", sections(&song, s));
+    let big = 1u64 << 32;
+    let cases = [
+        (["sections", "phrases"], 1, json!(big), json!(4)),
+        (["sections", "phrases"], 1, json!(u64::MAX), json!(4)),
+        (["sections", "start_phrase"], 1, json!(big + 2), json!(4)),
+        (["phrases", "bars"], 3, json!(u64::MAX), json!(16)),
+        (["phrases", "bars"], 3, json!(big), json!(16)),
+        (["phrases", "start_bar"], 3, json!(big + 12), json!(16)),
+        (["bars", "meter"], 0, json!(big), json!(130)),
+        (["bars", "meter"], 0, json!(u64::MAX), json!(130)),
+        (["bars", "meter"], 15, json!(big + 2), json!(130)),
+        (["bars", "start_beat"], 15, json!(big + 60), json!(64)),
+    ];
+    for (path, i, huge, bound) in cases {
+        let (a, c) = (with(&path, i, huge.clone()), with(&path, i, bound.clone()));
+        assert_eq!(secs(&a), secs(&c), "{path:?}[{i}] = {huge} vs {bound}");
+    }
+    // The whole level too, where the bars feed the plan's metrical weights and intro run.
+    for (path, i, huge, bound) in
+        [(["bars", "meter"], 0, json!(big), json!(130)), (["phrases", "bars"], 3, json!(u64::MAX), json!(16))]
+    {
+        let a = try_gen(&b, &with(&path, i, huge), &physics()).value.unwrap();
+        let c = try_gen(&b, &with(&path, i, bound), &physics()).value.unwrap();
+        assert_eq!(a.level, c.level, "{path:?}[{i}]");
+    }
+    // A downbeat index of 2^32 marks no beat (it would wrap to beat 0 in wasm32).
+    let mut b2 = b.clone();
+    b2["downbeats"] = json!([big]);
+    assert!(Song::from_beats(&b2).downbeat.iter().all(|&d| !d));
+}
+
+/// A valid slow-fall profile (`max_fall_tps = "0"` normalizes to one unit per tick) used to keep
+/// every hold's full fall in the shared jump table, about 800 000 samples each (1.6 GB over 92
+/// holds). The geometry search now keeps cut flights within the table's sample budget.
+#[test]
+fn slow_fall_jump_table_stays_small() {
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.max_fall_tps = "0".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    let rules = TileRules::default_for(&p.id());
+    let params = GenParams::with(3, 0);
+    // A 20-minute song: a 1-tick hold lands after about 326 s, so only a long song places jumps.
+    let b = synth_beats(120, 2400, 1, &[]);
+    let s = synth_structure(2400, "AB", 2, &[]);
+    let pid = p.id();
+    let inp = mpe_gen::GenInput {
+        beats: &b,
+        beats_id: "sha256:00",
+        structure: &s,
+        structure_id: "sha256:00",
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+    };
+    let (plan_key, level_key) = mpe_gen::keys(&inp);
+    let plan = mpe_gen::make_plan(&inp, &plan_key);
+    let mf = mpe_gen::min_flight(&p);
+    let diff = mpe_gen::difficulty(3);
+    let mut geo = mpe_gen::geom::Geo::new(&p, &rules, diff, &params, &plan, &level_key, mf, mpe_gen::SPAWN_X);
+    geo.build(&Default::default());
+    let full = geo.table.full_hold as usize;
+    let kept = geo.table.stored_samples();
+    assert!(!plan.actions.is_empty() && kept > 0, "the table was never used, so this tests nothing");
+    assert!(kept <= (full + 1) * mpe_physics::jump::TABLE_CUT_SAMPLES, "{kept} samples kept for {full} holds");
+    assert!(kept <= mpe_physics::jump::MAX_TABLE_SAMPLES);
+    let o = try_gen(&b, &s, &p);
+    assert!(o.value.is_some(), "{:?}", o.diags);
+}
