@@ -901,3 +901,35 @@ fn empty_imported_phrase_is_dropped() {
         }
     }
 }
+
+/// A profile that takes 10 s to reach run speed on the ground and has no air control. The
+/// golden runner `X(t)` keeps adding ground acceleration, but a body in the air does not, so an
+/// action placed before the runner reaches run speed puts the terrain ahead of the player. No
+/// action is placed before then, and every level verifies.
+#[test]
+fn no_action_before_the_runner_reaches_run_speed() {
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.run_speed_tps = "20".into();
+    spec.ground_accel_tps2 = "2".into();
+    spec.air_accel_tps2 = "0".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    let runner = mpe_gen::world::Runner::new(&p, 0, mpe_gen::SPAWN_X);
+    let settle = runner.settle_ticks();
+    assert!(settle > 2 * mpe_core::TICK_HZ, "{settle}");
+    let rules = TileRules::default_for(&p.id());
+    let b = synth_beats(120, 96, 1, &[]);
+    let s = synth_structure(96, "AB", 2, &[]);
+    let mut acts = 0;
+    for d in [2u8, 4] {
+        for salt in 0..2u32 {
+            let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, salt));
+            let start = o.level["start_tick"].as_i64().unwrap_or(0);
+            for a in o.level["actions"].as_array().unwrap() {
+                assert!(a["tick"].as_i64().unwrap() >= start + settle, "d{d} salt {salt}: {a}");
+                acts += 1;
+            }
+            assert!(o.report["passed"].as_bool().unwrap_or(false), "d{d} salt {salt}: {}", o.report);
+        }
+    }
+    assert!(acts > 0, "no actions, so this tests nothing");
+}
