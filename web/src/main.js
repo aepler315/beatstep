@@ -69,10 +69,15 @@ async function boot() {
   await init();
   $('version').textContent = core_version();
   try {
+    // Installed only once the package opens: rejected bytes sent to generation would refuse
+    // every level instead of falling back to the default physics (SPEC-NOTES 57f).
     const r = await fetch('assets/default.mptiles');
-    state.tileset = new Uint8Array(await r.arrayBuffer());
-    state.defaultTileset = state.tileset;
-    state.view = new TilesetView(state.tileset);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const view = new TilesetView(bytes);
+    state.tileset = bytes;
+    state.defaultTileset = bytes;
+    state.view = view;
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
   }
@@ -415,6 +420,11 @@ async function useTileset(r, url) {
     return;
   }
   endSession();
+  // The old level belongs to the old renderer and physics: nothing to play until the new
+  // tileset's level arrives, and a level still being built for the old one is dropped.
+  $('play').disabled = true;
+  state.level = null;
+  epochs.tilesetChanged();
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.tilesetUrl = url;

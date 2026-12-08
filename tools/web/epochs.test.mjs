@@ -31,12 +31,20 @@ function shell() {
   const w = fifoWorker();
   const epochs = new Epochs();
   // `shared`: a share that did not match the song, offered to play anyway
-  const s = { song: null, level: null, shared: null, difficulty: 3, run: w.run };
+  const s = { song: null, level: null, shared: null, difficulty: 3, tileset: 'default', levelTileset: null, run: w.run };
   const generate = async () => {
     const current = epochs.generation();
+    const tileset = s.tileset;
     const r = await w.ask({ type: 'generate', beats: s.song.beats, difficulty: s.difficulty });
     if (!current()) return;
     s.level = r.level;
+    s.levelTileset = tileset;
+  };
+  s.useTileset = (t) => {
+    epochs.tilesetChanged();
+    s.level = null;
+    s.tileset = t;
+    return generate();
   };
   const useShared = (out) => {
     epochs.analysisChanged();
@@ -166,6 +174,23 @@ await check('the newest share wins', async () => {
   await s.run();
   assert.equal(s.level, 'shared level W');
   consistent(s);
+});
+
+await check('a level built for the previous tileset never lands after a tileset change', async () => {
+  const s = shell();
+  s.pickSong('a.wav');
+  await s.run();
+  s.setDifficulty(4); // built with the default tileset's physics
+  s.useTileset('B');
+  await s.run();
+  assert.equal(s.level, 'level(a.wav beats, d4)');
+  assert.equal(s.levelTileset, 'B');
+  // a tileset change drops the level at once; a level for it arrives with the next answer
+  s.setDifficulty(2);
+  s.useTileset('C');
+  assert.equal(s.level, null);
+  await s.run();
+  assert.equal(s.levelTileset, 'C');
 });
 
 console.log(`${checks} checks passed`);

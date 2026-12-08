@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
-import { Controls, RIGHT, JUMP } from '../../web/src/input.js';
+import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -109,6 +109,51 @@ await check('without a goal sound, or with one that does not decode, the context
   }
 });
 
+await check('a scheduling batch ending inside the loop fade keeps the fade for the rest of the head (13 sec 5)', () => {
+  let nodes = 0;
+  const gain = () => ({ id: ++nodes, connect() {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} } });
+  const started = [];
+  const ctx = {
+    currentTime: 0,
+    sampleRate: 48000,
+    destination: {},
+    createGain: gain,
+    createBuffer: () => ({ copyToChannel() {} }),
+    createBufferSource() {
+      const src = {
+        playbackRate: { value: 1 },
+        connect(to) {
+          src.to = to;
+        },
+        start(when, offset, dur) {
+          started.push({ when, offset, dur, to: src.to });
+        },
+        stop() {},
+      };
+      return src;
+    },
+  };
+  const song = { rate: 48000, channels: 1, frames: 48000, channel: () => new Float32Array(0) };
+  const player = new Player(ctx, song);
+  player.setLoop(200_000, 800_000);
+  // Song 0.7 s plays at context time 0; the first batch reaches 10 ms past the seam at 0.8 s.
+  ctx.currentTime = -1.39;
+  player.start(700_000, 0);
+  const head = started.find((s) => s.to !== player.gain && Math.abs(s.offset - 0.2) < 1e-9);
+  assert.ok(head, 'the loop head starts on a fade gain');
+  const before = started.length;
+  ctx.currentTime = -1.0;
+  player.pump();
+  const next = started.slice(before).find((s) => Math.abs(s.when - 0.11) < 1e-3);
+  assert.ok(next, 'the rest of the head is scheduled 10 ms after the seam');
+  assert.equal(next.to, head.to, 'it keeps the fade envelope');
+  // Past the fade and before the next seam (0.7 s), segments play at the session gain again.
+  ctx.currentTime = -0.95;
+  player.pump();
+  const later = started.slice(before).filter((s) => s.when >= 0.15 && s.when < 0.7);
+  assert.ok(later.length > 0 && later.every((s) => s.to === player.gain));
+});
+
 await check('context time is on the scheduling clock on both paths, so output latency comes off once (12 sec 1)', () => {
   // 100 ms of output latency: the speakers play context time t − 0.1 s while currentTime is t.
   const latUs = 100_000;
@@ -192,6 +237,45 @@ await check('two keys on one button release it only together; autorepeat of a mi
     key('keydown', 'Space', true);
     key('keyup', 'Space');
     assert.deepEqual(seen, [RIGHT, 0, JUMP, 0, JUMP, 0]);
+  } finally {
+    controls.detach();
+    delete globalThis.window;
+  }
+});
+
+await check('keys typed into a text field stay with the field; their release still counts', () => {
+  const listeners = {};
+  const target = () => ({
+    addEventListener: (type, fn) => (listeners[type] = fn),
+    removeEventListener: (type) => delete listeners[type],
+  });
+  globalThis.window = target();
+  const seen = [];
+  const controls = new Controls((b) => seen.push(b));
+  try {
+    controls.attach({ ...target(), getBoundingClientRect: () => ({ left: 0, width: 1 }) });
+    let prevented = 0;
+    const key = (type, code, el) =>
+      listeners[type]({ code, repeat: false, timeStamp: 0, target: el, preventDefault: () => prevented++ });
+    const url = { tagName: 'INPUT', type: 'url' };
+    const offset = { tagName: 'INPUT', type: 'number' };
+    for (const code of ['KeyA', 'KeyD', 'KeyW', 'KeyZ']) key('keydown', code, url);
+    key('keydown', 'ArrowUp', offset);
+    key('keydown', 'Space', { tagName: 'DIV', isContentEditable: true });
+    assert.equal(controls.buttons, 0);
+    assert.equal(prevented, 0, 'the field gets its characters');
+    assert.deepEqual(seen, []);
+    // a key held on the canvas, then released with the focus in a field, is released
+    key('keydown', 'KeyD', { tagName: 'CANVAS' });
+    assert.equal(controls.buttons, RIGHT);
+    key('keyup', 'KeyD', url);
+    assert.equal(controls.buttons, 0);
+    // buttons and checkboxes keep the game keys
+    key('keydown', 'Space', { tagName: 'BUTTON' });
+    key('keydown', 'KeyD', { tagName: 'INPUT', type: 'checkbox' });
+    assert.equal(controls.buttons, RIGHT | JUMP);
+    assert.ok(typingTarget({ tagName: 'TEXTAREA' }) && typingTarget({ tagName: 'INPUT' }));
+    assert.ok(!typingTarget({ tagName: 'INPUT', type: 'range' }) && !typingTarget(null));
   } finally {
     controls.detach();
     delete globalThis.window;
