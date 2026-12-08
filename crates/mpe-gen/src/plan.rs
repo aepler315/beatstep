@@ -226,7 +226,8 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
         };
         let (sp, np) = (sp as usize, np.max(1) as usize);
         let mut ph = Vec::new();
-        for p in sp..sp + np {
+        // Imported counts can be huge: only indexes below `phrases_v.len()` resolve.
+        for p in sp..sp.saturating_add(np).min(phrases_v.len()) {
             if let Some(pb) = phrase_beats(p) {
                 ph.push(pb);
             }
@@ -373,14 +374,41 @@ pub struct PlanInputs<'a> {
 /// What a live take borrows from its studio level (10 sec 7), resolved to bars.
 #[derive(Debug, Clone, Default)]
 pub struct TransferPlan {
-    /// For every live bar (structure order), the studio bar it is aligned to.
+    /// For every live bar (structure order), the (first) studio bar it is aligned to.
     pub pair: Vec<Option<usize>>,
+    /// For every live bar that is not one whole studio bar (1:2 or 2:1 beat ratio): the first
+    /// studio beat it covers and how many studio beats.
+    pub span: Vec<Option<(usize, usize)>>,
     /// Studio actions by studio bar: slot within the bar -> (verb, class).
     pub studio_bar: BTreeMap<usize, BTreeMap<u32, (Verb, Class)>>,
     /// Label index of every studio bar.
     pub studio_label: Vec<u32>,
     /// The studio plan's motifs by label index.
     pub studio_motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
+    /// Start beat of every studio bar.
+    pub studio_starts: Vec<usize>,
+}
+
+impl TransferPlan {
+    /// The studio bar and slot in the bar at the same point of the music as `slot` in live bar
+    /// `live_bar` (`live_meter` beats). In a whole studio bar that is the same slot (SPEC-NOTES
+    /// 93); across a span the position scales by its beat count over the live bar's, and a point
+    /// between two studio grid points has none (SPEC-NOTES 95b).
+    pub fn studio_slot(&self, live_bar: usize, live_meter: usize, slot: u32) -> Option<(usize, u32)> {
+        let sb = (*self.pair.get(live_bar)?)?;
+        let s = slot_in_bar(slot) as usize;
+        let Some((first, n)) = self.span.get(live_bar).copied().flatten() else {
+            return Some((sb, s as u32));
+        };
+        let (x, m) = (s * n, live_meter.max(1));
+        if !x.is_multiple_of(m) {
+            return None;
+        }
+        let q = first * 4 + x / m;
+        let bar = bar_of(&self.studio_starts, q / 4)?;
+        let pos = (q / 4 - self.studio_starts[bar]).min(15);
+        Some((bar, (pos * 4 + q % 4) as u32))
+    }
 }
 
 /// Bar start beats from a structure artifact.
@@ -584,12 +612,23 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     for sec in &sections {
         let mut pts = section_grid(inp, sec, &bars, phrase_base, &mut grid_ticks);
         // Landing pad: nothing before the section's second beat; intro run before the first action.
-        let pad_end = if sec.start_beat + 1 < song.n() { song.ticks[sec.start_beat + 1] } else { i64::MAX };
+        // With no second beat (a beatless song is one free-play section) the pad is one default
+        // beat after the section start, so free play still gets its time-based points.
+        let pad_end = if sec.start_beat + 1 < song.n() {
+            song.ticks[sec.start_beat + 1]
+        } else {
+            sample_to_tick(sec.start_sample) + song.beat_ticks(sec.start_beat)
+        };
         let mut earliest = pad_end;
-        if sec.index == 0 && song.n() > 0 {
-            let (bs, m) = bars.of_beat[0];
-            let bar_end = song.ticks.get(bs + m).copied().unwrap_or(end_tick);
-            earliest = earliest.max(start_tick + (2 * r).max(bar_end - song.ticks[bs]));
+        if sec.index == 0 {
+            // Intro run: max(2 s, one bar); without beats there is no bar.
+            let bar = if song.n() > 0 {
+                let (bs, m) = bars.of_beat[0];
+                song.ticks.get(bs + m).copied().unwrap_or(end_tick) - song.ticks[bs]
+            } else {
+                0
+            };
+            earliest = earliest.max(start_tick + (2 * r).max(bar));
         }
         let mut latest = sample_to_tick(sec.end_sample) - min_spacing;
         if sec.index + 1 == sections.len() {
@@ -771,12 +810,14 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     let mut moved = (0usize, 0usize);
     for (i, &(p, s)) in acts.iter().enumerate() {
         let (mut verb, mut class) = per_section[s].get(&p.slot).copied().unwrap_or((Verb::Gap, Class::Flat));
-        // An aligned bar copies the studio action in the same slot (10 sec 7 step 2).
+        // An aligned bar copies the studio action at the same point (10 sec 7 step 2; SPEC-NOTES 93, 96).
         if let Some(t) = inp.transfer {
-            let sb = bar_of(&starts, p.beat).and_then(|b| t.pair.get(b).copied().flatten());
-            if let Some(sb) = sb {
+            let lb = bar_of(&starts, p.beat).filter(|&b| t.pair.get(b).copied().flatten().is_some());
+            if let Some(lb) = lb {
                 moved.1 += 1;
-                if let Some(&(v, c)) = t.studio_bar.get(&sb).and_then(|m| m.get(&slot_in_bar(p.slot))) {
+                let meter = bars.of_beat.get(p.beat).map_or(4, |x| x.1);
+                let at = t.studio_slot(lb, meter, p.slot);
+                if let Some(&(v, c)) = at.and_then(|(b, s)| t.studio_bar.get(&b)?.get(&s)) {
                     if w[v as usize] > 0 {
                         verb = v;
                         class = c;

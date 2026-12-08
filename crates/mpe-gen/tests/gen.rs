@@ -345,6 +345,103 @@ fn structure_past_last_beat_falls_back() {
     assert!(o.value.is_some(), "{:?}", o.diags);
 }
 
+/// C2 (10 sec 5.4): a walk-off `drop` never descends more than the tile rules' `max_drop_tiles`,
+/// even with a `↓` class on a platform two or more rows above the base floor.
+#[test]
+fn drop_respects_rule_max_drop_tiles() {
+    let p = physics();
+    let mut rules = TileRules::default_for(&p.id());
+    rules.max_drop_tiles = 1;
+    let mut drops = 0;
+    for (name, b, s) in sweep_set() {
+        for d in 3..=5u8 {
+            for salt in 0..2u32 {
+                let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, salt));
+                for a in o.level["actions"].as_array().unwrap() {
+                    let dy = a["dy"].as_i64().unwrap();
+                    assert!(dy >= -1, "{name} d{d} salt {salt}: {} with dy {dy}", a["verb"]);
+                    drops += usize::from(a["kind"] == "drop");
+                }
+            }
+        }
+    }
+    assert!(drops > 0, "the sweep placed no drops, so it tests nothing");
+}
+
+/// An imported structure whose section claims ~10^12 phrases resolves against the phrases that
+/// exist instead of counting through every index.
+#[test]
+fn huge_section_phrase_count_is_bounded() {
+    let b = synth_beats(120, 32, 1, &[]);
+    let mut s = synth_structure(32, "A", 2, &[]);
+    s["sections"][0]["phrases"] = serde_json::json!(1u64 << 40);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let song = mpe_gen::plan::Song::from_beats(&b);
+        let (secs, _) = mpe_gen::plan::sections(&song, &s);
+        let _ = tx.send((secs.len(), secs[0].start_beat, secs[0].end_beat, secs[0].phrases.len()));
+    });
+    let got = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("sections() did not finish in 20 s");
+    assert_eq!(got, (1, 0, 32, 2));
+    // A start phrase near the top of the range neither overflows nor loops.
+    let b = synth_beats(120, 32, 1, &[]);
+    let mut s = synth_structure(32, "A", 2, &[]);
+    s["sections"][0]["start_phrase"] = serde_json::json!(u64::MAX - 1);
+    s["sections"][0]["phrases"] = serde_json::json!(u64::MAX);
+    let song = mpe_gen::plan::Song::from_beats(&b);
+    let (secs, _) = mpe_gen::plan::sections(&song, &s);
+    assert_eq!((secs.len(), secs[0].start_beat, secs[0].end_beat), (1, 0, 32));
+}
+
+/// 10 sec 4.4: a recording with no beats is one free-play section, and free play still gets
+/// obstacles (time-based points after a finite intro run).
+#[test]
+fn beatless_song_gets_free_play_obstacles() {
+    let p = physics();
+    let b = serde_json::json!({"schema": "mpe.beats/1", "audio": {"canonical_frames": 60 * 22050}, "beats": []});
+    let s = synth_structure(0, "", 1, &[]);
+    let o = try_gen(&b, &s, &p);
+    let out = o.value.unwrap_or_else(|| panic!("{:?}", o.diags));
+    let acts = out.level["actions"].as_array().unwrap();
+    assert!(acts.len() >= 10, "only {} actions in a 60 s beatless level", acts.len());
+    assert!(acts.iter().all(|a| a.get("subdivision").is_none()));
+    let first = acts[0]["tick"].as_i64().unwrap();
+    assert!(first >= out.plan.start_tick + 2 * mpe_core::TICK_HZ, "first action at {first} is inside the intro run");
+    assert_eq!(out.level["zones"][0]["free_play"], true);
+    assert_eq!(out.report["passed"], true, "{}", out.report["failures"]);
+    assert_eq!(out.report["softlock_free"], true);
+}
+
+/// 10 sec 2.1: `X(t)` is the exact flat run, also when reaching run speed takes more than the
+/// ticks the runner simulates up front.
+#[test]
+fn runner_matches_physics_for_slow_acceleration() {
+    use mpe_physics::{step, Body, Input, Tiles, U};
+    struct Floor;
+    impl Tiles for Floor {
+        fn tile(&self, _tx: i64, ty: i64) -> u8 {
+            if ty < mpe_gen::world::FLOOR_TY {
+                mpe_core::grid::SOLID
+            } else {
+                0
+            }
+        }
+        fn kill_y(&self) -> i64 {
+            i64::MIN / 4
+        }
+    }
+    for (run_speed, accel) in [(10_000, 1), (10_000, 3), (9_999, 2), (500, 0), (2185, 137)] {
+        let mut q = physics();
+        q.run_speed = run_speed;
+        q.ground_accel = accel;
+        let start = 37;
+        let r = mpe_gen::world::Runner::new(&q, start, mpe_gen::SPAWN_X);
+        let mut b = Body::new(mpe_gen::SPAWN_X, mpe_gen::world::FLOOR_TY * U, true);
+        assert_eq!(r.x(start), b.x);
+        for t in start + 1..=start + 12_000 {
+            step(&mut b, &q, &Floor, Input::right(false));
+            assert_eq!(r.x(t), b.x, "run_speed {run_speed}, accel {accel}, tick {t}");
+        }
 /// The stand-in structure (until M6) gives a verified level for a song whose first downbeat
 /// is not beat 0 and whose meter changes once.
 #[test]
@@ -362,4 +459,91 @@ fn stand_in_structure_from_downbeats_verifies() {
         let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, 0));
         assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
     }
+}
+
+/// Plans a studio song and a live take of it with a hand-made version alignment at `ratio`,
+/// and checks every live action against the studio action at the same point in time, where
+/// there is one: `(live bar, slot) -> (studio bar, slot)` is `want`. Every bar is 4 beats.
+fn check_ratio_transfer(ratio: &str, studio_bpm: i64, live_bars: usize, want: fn(usize, u32) -> Option<(usize, u32)>) {
+    use mpe_gen::{make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(5, 0);
+    let plan_of = |beats: &Value, st: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+        let inp = GenInput {
+            beats,
+            beats_id: &bid,
+            structure: st,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        };
+        let (plan_key, _) = mpe_gen::keys(&inp);
+        make_plan(&inp, &plan_key)
+    };
+    // the same music: the studio beat grid is `studio_bpm / 120` times as dense as the live one
+    let studio_beats = live_bars * 4 * studio_bpm as usize / 120;
+    let (sb, ss) = (synth_beats(studio_bpm, studio_beats, 11, &[]), synth_structure(studio_beats, "ABABCB", 1, &[]));
+    let studio = plan_of(&sb, &ss, None);
+    let (lb, ls) = (synth_beats(120, live_bars * 4, 12, &[]), synth_structure(live_bars * 4, "ABABCB", 1, &[]));
+    // bar pairs in order, as `align_version` writes them
+    let pairs: Vec<Value> = match ratio {
+        "1:2" => (0..live_bars).flat_map(|a| [json!([a, 2 * a]), json!([a, 2 * a + 1])]).collect(),
+        _ => (0..live_bars).map(|a| json!([a, a / 2])).collect(),
+    };
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": ratio, "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"5".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio,
+        reference_structure: &ss,
+    };
+    let live = plan_of(&lb, &ls, Some(&tr));
+    let at: std::collections::BTreeMap<(usize, u32), _> =
+        studio.actions.iter().map(|a| ((a.p.beat / 4, a.p.slot % 64), (a.verb, a.class))).collect();
+    let (mut checked, mut late, mut wrong) = (0, 0, Vec::new());
+    for a in &live.actions {
+        let (bar, s) = (a.p.beat / 4, a.p.slot % 64);
+        if let Some(&w) = want(bar, s).and_then(|k| at.get(&k)) {
+            checked += 1;
+            late += usize::from(s >= 8);
+            if (a.verb, a.class) != w {
+                wrong.push((a.p.beat, s, (a.verb, a.class), w));
+            }
+        }
+    }
+    assert!(checked > 20 && late > 10, "{ratio}: too few comparable actions ({checked}, {late})");
+    assert!(
+        wrong.is_empty(),
+        "{ratio}: {} of {checked} live actions did not copy the studio action at their time: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// GEN-10 at the 1:2 and 2:1 beat ratios (08 sec 4.1, 10 sec 7; SPEC-NOTES 95b). At 1:2 the
+/// studio was tracked at twice the live rate, so a live bar is aligned to two studio bars: live
+/// beat `k` is studio beat `2k` of the pair, and the second half of the live bar reads the second
+/// studio bar. At 2:1 a live bar is half a studio bar: live beat `k` is studio beat `k / 2` of
+/// that half.
+#[test]
+fn gen10_ratio_transfer_copies_the_same_point_in_time() {
+    check_ratio_transfer("1:2", 240, 32, |bar, s| {
+        let q = 2 * s;
+        Some(if q < 16 { (2 * bar, q) } else { (2 * bar + 1, q - 16) })
+    });
+    check_ratio_transfer("2:1", 60, 32, |bar, s| {
+        s.is_multiple_of(2).then_some((bar / 2, (bar as u32 % 2) * 8 + s / 2))
+    });
 }

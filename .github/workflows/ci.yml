@@ -112,10 +112,14 @@ jobs:
           path: det-wasm32-node.txt
       - name: RT-03 chunk seams (web/src/chunks.js)
         run: node tools/web/rt03-chunks.test.mjs
+      - name: Shell units (web/src/render.js, web/src/audio.js)
+        run: node tools/web/shell-units.test.mjs
       - name: Share time maps warp from the decoded audio (web/src/timemap.js)
         run: node tools/web/timemap.test.mjs
       - name: Share audio alignment (web/src/chunks.js)
         run: node tools/web/share-align.test.mjs
+      - name: Service worker cache name follows the shell (web/sw.js)
+        run: node tools/web/sw-cache.test.mjs
       - name: Browser shell build and end-to-end smoke test in Node
         run: |
           ./tools/web/build.sh
