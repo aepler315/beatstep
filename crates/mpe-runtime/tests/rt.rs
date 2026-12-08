@@ -352,6 +352,8 @@ fn rt05_death_found_in_a_rollback_is_reported_by_the_next_frame() {
         }
     }
     let (mut s, t) = found.expect("losing some jump kills within 250 ms");
+    // The death moved the tick back to the checkpoint; the step count still only counts steps.
+    assert!(s.resimulated_ticks <= 60, "{} re-simulated ticks for a 59-tick rollback", s.resimulated_ticks);
     let a = s.advance_to(t + 60);
     assert_eq!(a.steps, 0, "no steps while waiting for the respawn");
     assert!(!a.behind);

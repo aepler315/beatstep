@@ -32,6 +32,10 @@ const MAX_SPAN_TICKS: i64 = (3 * 3600 + 60) * TICK_HZ;
 pub const SPAWN_X: i64 = 2 * U;
 /// Outro run after the goal, ticks (10 sec 2.3).
 const OUTRO_TICKS: i64 = 3 * TICK_HZ;
+/// Longest full jump the generator searches: 10 s of rising, eight times the recommended
+/// physics' longest (09 sec 2.1). The solver, the reach graph and verification try holds up to
+/// the full hold, so an accepted profile that rises for hours would never finish (SPEC-NOTES 34e).
+pub const MAX_FULL_HOLD_TICKS: u32 = 10 * TICK_HZ as u32;
 
 pub struct GenInput<'a> {
     /// Beat artifact with any analysis override already applied.
@@ -190,10 +194,19 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         diags.push(d);
         return Outcome::fail(diags);
     }
+    let full = mpe_physics::full_hold_ticks(inp.physics);
+    if full > MAX_FULL_HOLD_TICKS {
+        diags.push(Diag::error(
+            "GEN_PHYSICS_LIMIT",
+            format!(
+                "a full jump rises for {full} ticks (limit {MAX_FULL_HOLD_TICKS}, 10 s); lower jump_height_tiles or raise gravity_up_tps2"
+            ),
+        ));
+        return Outcome::fail(diags);
+    }
     let (plan_key, level_key) = keys(inp);
     let plan = make_plan(inp, &plan_key);
     let p = inp.physics;
-    let full = mpe_physics::full_hold_ticks(p);
     let height = grid_height(inp.rules);
     let mut bans: BTreeSet<Ban> = BTreeSet::new();
     let mut round = 0;

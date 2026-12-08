@@ -82,7 +82,8 @@ pub enum Anchor {
 pub struct Tile {
     pub key: String,
     pub role: Role,
-    /// Index into `atlases` as written; it may name no atlas (warned at load).
+    /// Index into `atlases` as written; it may name no atlas (warned at load). Such an index
+    /// becomes `u64::MAX` when `fill_missing_roles` appends atlases.
     pub atlas: u64,
     /// `[x, y, w, h]` in atlas pixels, clipped to the atlas.
     pub frames: Vec<[u32; 4]>,
@@ -188,6 +189,11 @@ impl Tileset {
         }
         let pre = Self::FILL_PREFIX;
         let shift = self.atlases.len() as u64;
+        // An index past the package's own atlases named no atlas: keep it naming none, so the
+        // appended default atlases do not give it an image its rects were never clipped to.
+        for t in self.tiles.iter_mut().filter(|t| t.atlas >= shift) {
+            t.atlas = u64::MAX;
+        }
         self.atlases.extend(base.atlases.iter().cloned());
         self.atlas_files.extend(base.atlas_files.iter().cloned());
         for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && base.drawable(t)) {
