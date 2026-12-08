@@ -841,3 +841,21 @@ fn missing_collision_roles_take_the_default_art() {
     assert!(d.fill_missing_roles(&base).is_empty());
     assert_eq!(d.tiles.len(), n);
 }
+
+#[test]
+fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
+    // an accepted block: terminal fall clamps to 1 unit/tick and run speed to its cap, so the full
+    // jump is airborne about 655 million ticks and air × run speed × 1000 passed i64::MAX
+    let mut m = minimal();
+    m["physics"] = json!({"schema": "mpe.physics-spec/1", "jump_height_tiles": "10000",
+                          "max_fall_tps": "0", "run_speed_tps": "1000000000000"});
+    let r = load(&package(&m, &[]));
+    let ts = r.value.expect("loads with warnings");
+    assert_eq!((ts.physics.max_fall, ts.physics.run_speed), (1, 16_777_216));
+    let report = ts.summary(&r.diags);
+    let feel = &report["feel"];
+    let air = 655_367_003i128;
+    let want = air * i128::from(ts.physics.run_speed) * 1000 / i128::from(mpe_core::U);
+    assert_eq!(feel["jump_distance_milli_tiles"].as_i64().map(i128::from), Some(want), "{feel}");
+    assert_eq!(feel["air_time_ms"].as_i64(), Some((air * 1000 / 240) as i64), "{feel}");
+}

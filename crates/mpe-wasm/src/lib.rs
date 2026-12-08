@@ -99,18 +99,14 @@ pub fn tileset_report(bytes: &[u8]) -> String {
     serde_json::to_string(&v).unwrap()
 }
 
-/// The skin of a level (`mpe.skin/1`) with a tileset package. Returns `{skin, diagnostics}`.
+/// The skin of a level (`mpe.skin/1`) with a tileset package. Solid, one-way and hazard roles
+/// the package has no art for are drawn with the tiles of `default_bytes`, the default tileset's
+/// package (11 sec 8); bytes that do not load fill nothing. Returns `{skin, diagnostics}`.
 #[wasm_bindgen]
-pub fn skin_level(level_json: &str, bytes: &[u8]) -> Result<String, JsValue> {
+pub fn skin_level(level_json: &str, bytes: &[u8], default_bytes: &[u8]) -> Result<String, JsValue> {
     let level: Value = serde_json::from_str(level_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let r = mpe_tileset::load(bytes);
-    let mut diags = r.diags;
-    let Some(ts) = r.value else {
-        return Ok(serde_json::json!({"skin": null, "diagnostics": diags}).to_string());
-    };
-    let s = mpe_tileset::skin(&level, &ts);
-    diags.extend(s.diags);
-    Ok(serde_json::json!({"skin": s.value, "diagnostics": diags}).to_string())
+    let s = mpe_tileset::skin::skin_package(&level, bytes, default_bytes);
+    Ok(serde_json::json!({"skin": s.value, "diagnostics": s.diags}).to_string())
 }
 
 /// One play of a level for the browser shell (13 sec 2–5). Times cross the boundary as

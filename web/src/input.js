@@ -22,11 +22,18 @@ export class Controls {
   constructor(onChange, { oneButton = false } = {}) {
     this.onChange = onChange;
     this.oneButton = oneButton;
-    this.keys = 0;
+    /** Held key codes, each with its button: two keys on one button release it only together. */
+    this.down = new Map();
     this.touch = 0;
     this.pad = 0;
     this.last = -1;
     this.handlers = [];
+  }
+
+  get keys() {
+    let b = 0;
+    for (const k of this.down.values()) b |= k;
+    return b;
   }
 
   get buttons() {
@@ -63,18 +70,20 @@ export class Controls {
       const k = KEYS[e.code];
       if (!k) return;
       e.preventDefault();
-      if (e.repeat) return;
-      this.keys |= k;
+      // An autorepeat of a key already held changes nothing; one whose first press was missed
+      // (held before attach or across a blur) counts as the press.
+      if (this.down.has(e.code)) return;
+      this.down.set(e.code, k);
       this.emit(e.timeStamp);
     });
     this.on(window, 'keyup', (e) => {
       const k = KEYS[e.code];
       if (!k) return;
-      this.keys &= ~k;
+      this.down.delete(e.code);
       this.emit(e.timeStamp);
     });
     this.on(window, 'blur', () => {
-      this.keys = 0;
+      this.down.clear();
       this.touch = 0;
       this.emit(performance.now());
     });
