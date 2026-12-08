@@ -1,6 +1,6 @@
 //! TS-01..10 (spec 15) for the tileset crate.
 
-use mpe_core::grid::{Grid, ONE_WAY, SOLID};
+use mpe_core::grid::{Grid, HAZARD, ONE_WAY, SOLID};
 use mpe_core::Level3;
 use mpe_tileset::autotile::{mask, masks, Mode};
 use mpe_tileset::image::{encode, Image};
@@ -326,6 +326,7 @@ fn grid(rows: &[&str]) -> Grid {
             let code = match ch {
                 '#' => SOLID,
                 '=' => ONE_WAY,
+                '^' => HAZARD,
                 _ => continue,
             };
             g.set(c as i64, (h as usize - 1 - r) as i64, code);
@@ -663,4 +664,48 @@ fn section_boundary_contradiction_falls_back() {
         }
     }
     assert!(ended_in_a > 0 && ended_empty > 0, "{ended_in_a} {ended_empty}");
+}
+
+#[test]
+fn missing_collision_roles_take_the_default_art() {
+    // a tileset with no hazard art that allows no hazards, showing a level made with other rules
+    // (a shared level): its hazard cells used to stay palette 0, invisible but lethal
+    let mut m = minimal();
+    m["tiles"].as_array_mut().unwrap().retain(|t| t["role"] != "hazard");
+    m["generation"] = json!({"allow_hazards": false});
+    let mut ts = load(&package(&m, &[])).value.unwrap();
+    let g = grid(&["........", "...=....", "..^^.^..", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let keys = |ts: &mpe_tileset::Tileset| -> Vec<String> {
+        let s = skin(&lv, ts).value.unwrap();
+        let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+        let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+        col.iter().map(|&i| pal[i as usize].clone()).collect()
+    };
+    // row 1 (from the bottom) holds the hazards, row 2 the one-way
+    let before = keys(&ts);
+    assert_eq!(before[8 + 2], "");
+    let base = load(&default_pkg()).value.unwrap();
+    let filled = ts.fill_missing_roles(&base);
+    assert_eq!(filled, vec![mpe_tileset::Role::Oneway, mpe_tileset::Role::Hazard]);
+    let after = keys(&ts);
+    for (i, code) in [(8 + 2, HAZARD), (8 + 3, HAZARD), (8 + 5, HAZARD), (16 + 3, ONE_WAY)] {
+        let t = ts.tile(&after[i]).unwrap_or_else(|| panic!("cell {i} has no tile: {after:?}"));
+        let role = if code == HAZARD { mpe_tileset::Role::Hazard } else { mpe_tileset::Role::Oneway };
+        assert_eq!(t.role, role);
+        assert!(!t.frames.is_empty());
+        assert!(ts.atlases[t.atlas as usize].is_some(), "the default atlas is appended");
+    }
+    // the tileset's own art stays: ground is still its own
+    assert_eq!(after[0], "ground");
+    assert_eq!(&after[..8], &before[..8]);
+    // a tileset that covers every collision role is left as it is
+    let mut d = load(&default_pkg()).value.unwrap();
+    let n = d.tiles.len();
+    assert!(d.fill_missing_roles(&base).is_empty());
+    assert_eq!(d.tiles.len(), n);
 }

@@ -1,6 +1,8 @@
 // Offline app shell (13 sec 8): caches the shell, the engine and the default tileset. Nothing
 // else goes over the network unless the player asks for it.
-const CACHE = 'beatstep-shell-v2';
+// The name carries a digest of the shell's source files (tools/web/sw-cache.test.mjs gives it), so
+// a changed shell changes this file and installs replace the cache.
+const CACHE = 'beatstep-shell-c67a9db0e9b8';
 const SHELL = [
   './',
   'index.html',
@@ -21,7 +23,7 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {

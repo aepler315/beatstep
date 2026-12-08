@@ -532,6 +532,16 @@ impl TilesetView {
         let diags = serde_json::to_string(&r.diags).unwrap_or_default();
         r.value.map(|ts| TilesetView { ts }).ok_or_else(|| JsValue::from_str(&diags))
     }
+    /// Fills solid, one-way and hazard roles this tileset has no art for with the tiles of the
+    /// package `default_bytes` (the default tileset), so every collision cell of a level made
+    /// with other tile rules is drawn. Returns the role names filled, as JSON.
+    pub fn fill_missing_roles(&mut self, default_bytes: &[u8]) -> String {
+        let filled = match mpe_tileset::load(default_bytes).value {
+            Some(base) => self.ts.fill_missing_roles(&base),
+            None => Vec::new(),
+        };
+        serde_json::to_string(&filled.iter().map(|r| r.name()).collect::<Vec<_>>()).unwrap_or_default()
+    }
     /// `{tile_px, atlases: [[w, h]], tiles: {key: {role, atlas, frames, anim, fps}}, parallax}`.
     pub fn info(&self) -> String {
         let ts = &self.ts;

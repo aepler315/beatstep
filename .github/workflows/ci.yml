@@ -106,6 +106,8 @@ jobs:
         run: node tools/web/rt03-chunks.test.mjs
       - name: Share audio alignment (web/src/chunks.js)
         run: node tools/web/share-align.test.mjs
+      - name: Service worker cache name follows the shell (web/sw.js)
+        run: node tools/web/sw-cache.test.mjs
       - name: Browser shell build and end-to-end smoke test in Node
         run: |
           ./tools/web/build.sh

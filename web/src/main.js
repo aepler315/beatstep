@@ -15,6 +15,7 @@ const SR = 22050; // canonical analysis rate: beat samples are at this rate
 
 const state = {
   tileset: null, // package bytes
+  defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
   song: null, // { name, beats, structure, rate, channels, frames, pcm, pcm0, imported }
@@ -61,6 +62,7 @@ async function boot() {
   try {
     const r = await fetch('assets/default.mptiles');
     state.tileset = new Uint8Array(await r.arrayBuffer());
+    state.defaultTileset = state.tileset;
     state.view = new TilesetView(state.tileset);
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
@@ -378,6 +380,9 @@ async function useTileset(r) {
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.view = new TilesetView(r.bytes);
+  // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
+  // as in a shared level with hazards on a tileset that allows none
+  if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}.`);

@@ -370,12 +370,24 @@ fn lsq(p: &[(u32, u32)]) -> Option<(f64, f64)> {
     Some((a, my - a * mx))
 }
 
-/// Matched pairs `(tq, td)` between a query and one candidate's sorted records.
-pub fn pairs(q: &[Record], d: &[Record]) -> Vec<(u32, u32)> {
-    let mut out = Vec::new();
-    let mut j = 0;
-    // both sorted by hash: merge
-    let mut i = 0;
+/// Most matched pairs one comparison may make (32 MiB of pairs). A real query against an
+/// excerpt makes tens of thousands; a share whose excerpt repeats one hash many times could
+/// make billions (SPEC-NOTES).
+pub const MAX_PAIRS: u64 = 1 << 22;
+
+/// How many pairs `pairs` would make, counted without allocating; stops counting past `limit`.
+pub fn pair_count(q: &[Record], d: &[Record], limit: u64) -> u64 {
+    let mut n = 0u64;
+    merge_runs(q, d, |qr, dr| {
+        n = n.saturating_add(qr.len() as u64 * dr.len() as u64);
+        n <= limit
+    });
+    n
+}
+
+/// Runs of equal hash present in both sorted lists, in hash order, until `f` returns false.
+fn merge_runs(q: &[Record], d: &[Record], mut f: impl FnMut(&[Record], &[Record]) -> bool) {
+    let (mut i, mut j) = (0, 0);
     while i < q.len() && j < d.len() {
         let h = q[i].0;
         if d[j].0 < h {
@@ -386,20 +398,44 @@ pub fn pairs(q: &[Record], d: &[Record]) -> Vec<(u32, u32)> {
             i += 1;
             continue;
         }
-        let j0 = j;
-        let mut j1 = j;
-        while j1 < d.len() && d[j1].0 == h {
-            j1 += 1;
+        let (i0, j0) = (i, j);
+        while j < d.len() && d[j].0 == h {
+            j += 1;
         }
         while i < q.len() && q[i].0 == h {
-            for e in &d[j0..j1] {
-                out.push((q[i].1, e.1));
-            }
             i += 1;
         }
-        j = j1;
+        if !f(&q[i0..i], &d[j0..j]) {
+            return;
+        }
     }
-    out
+}
+
+/// Matched pairs `(tq, td)` between a query and one candidate's sorted records, or `None` when
+/// there would be more than `MAX_PAIRS` (nothing is allocated then).
+pub fn pairs(q: &[Record], d: &[Record]) -> Option<Vec<(u32, u32)>> {
+    let n = pair_count(q, d, MAX_PAIRS);
+    if n > MAX_PAIRS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(n as usize);
+    merge_runs(q, d, |qr, dr| {
+        for a in qr {
+            for e in dr {
+                out.push((a.1, e.1));
+            }
+        }
+        true
+    });
+    Some(out)
+}
+
+/// `pairs`, empty past the budget, which `over` records.
+fn pairs_or_skip(q: &[Record], d: &[Record], over: &core::cell::Cell<bool>) -> Vec<(u32, u32)> {
+    pairs(q, d).unwrap_or_else(|| {
+        over.set(true);
+        Vec::new()
+    })
 }
 
 /// Score, offset (frames) and speed of a query against one candidate.
@@ -413,8 +449,9 @@ pub struct Coarse {
     pub speed_ppm: i64,
 }
 
+/// Coarse match of two record lists; a comparison past `MAX_PAIRS` scores 0.
 pub fn coarse_match(q: &[Record], d: &[Record]) -> Coarse {
-    coarse_pairs(&pairs(q, d))
+    coarse_pairs(&pairs(q, d).unwrap_or_default())
 }
 
 /// Coarse score, offset and speed (with one re-run past 2000 ppm) from matched pairs.
@@ -535,12 +572,14 @@ fn finish(
 pub fn match_one(q: &Query, d: &Print) -> Outcome<MatchResult> {
     let mut diags = Vec::new();
     let nd = d.records.len();
-    let mut c = coarse_match(&q.records, &d.records);
+    // a comparison past the pair budget scores 0 and is reported once
+    let over = core::cell::Cell::new(false);
+    let mut c = coarse_pairs(&pairs_or_skip(&q.records, &d.records, &over));
     if !accept(c.score, 0, q.records.len().min(nd)) || c.speed_ppm.abs() > RERUN_PPM {
         // speed search: rescale the query's landmarks and keep the best
         for &sp in &SPEED_GRID {
             let r = landmarks_at_speed(&q.peaks, sp);
-            let t = coarse_pairs_at(&pairs(&r, &d.records), sp);
+            let t = coarse_pairs_at(&pairs_or_skip(&r, &d.records, &over), sp);
             if t.score > c.score {
                 c = t;
             }
@@ -548,9 +587,17 @@ pub fn match_one(q: &Query, d: &Print) -> Outcome<MatchResult> {
     }
     let mut r = finish(q, Some(d.id.clone()), &c, 0, Some(d), nd, &mut diags);
     if r.matched && r.speed_ppm.abs() > RERUN_PPM {
-        let sc = |f: f64, t: f64| coarse_pairs_at(&pairs(&landmarks_scaled(&q.peaks, f, t), &d.records), t).score;
+        let sc = |f: f64, t: f64| {
+            coarse_pairs_at(&pairs_or_skip(&landmarks_scaled(&q.peaks, f, t), &d.records, &over), t).score
+        };
         let (full, tempo) = check_speeds(r.a).fold((0, 0), |(f, t), sp| (f.max(sc(sp, sp)), t.max(sc(1.0, sp))));
         tempo_only(&mut r, full, tempo, &mut diags);
+    }
+    if over.get() {
+        diags.push(Diag::warning(
+            "FP_TOO_MANY_PAIRS",
+            "The fingerprint repeats some landmarks too often to compare with this file; those comparisons were skipped.",
+        ));
     }
     Outcome::ok(r, diags)
 }
