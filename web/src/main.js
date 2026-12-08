@@ -14,6 +14,7 @@ const SR = 22050; // canonical analysis rate: beat samples are at this rate
 
 const state = {
   tileset: null, // package bytes
+  defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
   song: null, // { name, beats, structure, rate, channels, frames, pcm }
@@ -62,6 +63,7 @@ async function boot() {
   try {
     const r = await fetch('assets/default.mptiles');
     state.tileset = new Uint8Array(await r.arrayBuffer());
+    state.defaultTileset = state.tileset;
     state.view = new TilesetView(state.tileset);
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
@@ -158,7 +160,9 @@ async function play() {
     wide_windows: $('wide').checked,
   };
   // One latency for the whole session: the Game subtracts it from every context time, and
-  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree.
+  // ctxUsAt adds it back on the output-timestamp path (12 sec 1), so the two must agree. The
+  // audio offset is context time too: the Game takes both off before the practice speed maps
+  // context time to song time (SPEC-NOTES 57d).
   const latencyUs = outputLatencyUs(ctx);
   const ctxNow = (perfMs) => ctxUsAt(ctx, perfMs, latencyUs);
   const heardOffset = latencyUs + settings.offsetUs;
@@ -290,6 +294,9 @@ async function useTileset(r) {
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.view = new TilesetView(r.bytes);
+  // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
+  // as in a shared level with hazards on a tileset that allows none
+  if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);

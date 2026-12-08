@@ -152,9 +152,20 @@ pub struct Tileset {
     pub texts: BTreeMap<String, String>,
 }
 
+/// A tile can be drawn: it has frames and its atlas loaded. A tile whose atlas is missing or
+/// unreadable keeps its rects but has no image (SPEC-NOTES 45g).
+fn drawable(atlases: &[Option<Image>], t: &Tile) -> bool {
+    !t.frames.is_empty() && usize::try_from(t.atlas).ok().and_then(|i| atlases.get(i)).is_some_and(|a| a.is_some())
+}
+
 impl Tileset {
     pub fn tile(&self, key: &str) -> Option<&Tile> {
         self.tiles.iter().find(|t| t.key == key)
+    }
+
+    /// `t` has frames and an atlas image to draw them from.
+    pub fn drawable(&self, t: &Tile) -> bool {
+        drawable(&self.atlases, t)
     }
 
     /// Prefix of the keys `fill_missing_roles` copies in.
@@ -167,8 +178,7 @@ impl Tileset {
     /// group names prefixed by `FILL_PREFIX`, `base`'s atlases appended and no zone. Returns the
     /// roles filled. Collision and ids are unchanged (SPEC-NOTES).
     pub fn fill_missing_roles(&mut self, base: &Tileset) -> Vec<Role> {
-        let usable =
-            |ts: &Tileset, r: Role| ts.tiles.iter().any(|t| t.role == r && t.zone.is_none() && !t.frames.is_empty());
+        let usable = |ts: &Tileset, r: Role| ts.tiles.iter().any(|t| t.role == r && t.zone.is_none() && ts.drawable(t));
         let roles: Vec<Role> = [Role::Solid, Role::Oneway, Role::Hazard]
             .into_iter()
             .filter(|&r| !usable(self, r) && usable(base, r))
@@ -180,7 +190,7 @@ impl Tileset {
         let shift = self.atlases.len() as u64;
         self.atlases.extend(base.atlases.iter().cloned());
         self.atlas_files.extend(base.atlas_files.iter().cloned());
-        for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && !t.frames.is_empty()) {
+        for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && base.drawable(t)) {
             let mut c = t.clone();
             c.key = format!("{pre}{}", t.key);
             c.atlas = t.atlas.saturating_add(shift);
@@ -936,7 +946,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
         if r == Role::Oneway && !rules.allow_oneway || r == Role::Hazard && !rules.allow_hazards {
             continue;
         }
-        if !tiles.iter().any(|t| t.role == r && !t.frames.is_empty()) {
+        if !tiles.iter().any(|t| t.role == r && drawable(&atlases, t)) {
             let msg = format!("no usable {} tile; the default tileset's art is used", r.name());
             if matches!(r, Role::Solid | Role::Hazard | Role::Player) {
                 c.warn("TS_MISSING_ROLE", "tiles", msg);

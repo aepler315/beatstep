@@ -842,6 +842,54 @@ fn missing_collision_roles_take_the_default_art() {
     assert_eq!(d.tiles.len(), n);
 }
 
+fn has_image(ts: &mpe_tileset::Tileset, t: &mpe_tileset::Tile) -> bool {
+    !t.frames.is_empty() && ts.atlases.get(t.atlas as usize).is_some_and(|a| a.is_some())
+}
+
+#[test]
+fn collision_tiles_without_an_atlas_image_take_the_default_art() {
+    // hazard art with a valid rect on an atlas that is not in the package, or does not decode:
+    // the tile keeps its rect but has no image, so its cells used to get a palette key with
+    // nothing to draw instead of the default art
+    let g = grid(&["........", "..^^.^..", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    for extra in [vec![], vec![("broken.png", b"not a png".to_vec())]] {
+        let mut m = minimal();
+        m["atlases"].as_array_mut().unwrap().push(json!({"file": "broken.png"}));
+        m["tiles"][1]["atlas"] = json!(1);
+        let bytes = package(&m, &extra);
+        let r = load(&bytes);
+        let ts = r.value.unwrap();
+        let spikes = ts.tile("spikes").unwrap();
+        assert!(!spikes.frames.is_empty() && ts.atlases[1].is_none());
+        assert!(!has_image(&ts, spikes) && has_image(&ts, ts.tile("ground").unwrap()));
+        assert!(!ts.drawable(spikes) && ts.drawable(ts.tile("ground").unwrap()));
+        let missing: Vec<&str> =
+            r.diags.iter().filter(|d| d.code == "TS_MISSING_ROLE").map(|d| d.message.as_str()).collect();
+        assert!(missing.iter().any(|m| m.contains("hazard")), "{missing:?}");
+        assert!(mpe_tileset::skin::role_tile(&ts, mpe_tileset::Role::Hazard, None).is_none());
+
+        let s = mpe_tileset::skin::skin_package(&lv, &bytes, &default_pkg()).value.unwrap();
+        let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+        let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+        let keys: Vec<&str> = col.iter().map(|&i| pal[i as usize].as_str()).collect();
+        // row 1 (from the bottom) holds the hazards; the ground keeps its own art
+        let mut filled = ts.clone();
+        let roles = filled.fill_missing_roles(&load(&default_pkg()).value.unwrap());
+        assert_eq!(roles, vec![mpe_tileset::Role::Oneway, mpe_tileset::Role::Hazard]);
+        for i in [8 + 2, 8 + 3, 8 + 5] {
+            assert!(keys[i].starts_with(mpe_tileset::Tileset::FILL_PREFIX), "cell {i}: {keys:?}");
+            let t = filled.tile(keys[i]).unwrap();
+            assert!(t.role == mpe_tileset::Role::Hazard && has_image(&filled, t), "cell {i}: {keys:?}");
+        }
+        assert_eq!(keys[0], "ground");
+    }
+}
+
 #[test]
 fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     // an accepted block: terminal fall clamps to 1 unit/tick and run speed to its cap, so the full

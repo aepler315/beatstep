@@ -128,7 +128,8 @@ fn parse(json: &str) -> Result<Value, JsValue> {
 #[wasm_bindgen]
 impl Game {
     /// `assists_json`: `{"speed_permille", "beat_cue", "auto_jump", "wide_windows"}`, any
-    /// subset; `heard_offset_us`: output latency plus the calibrated audio offset (12 sec 1).
+    /// subset; `heard_offset_us`: output latency plus the calibrated audio offset (12 sec 1),
+    /// both context time, taken off before the practice speed maps it to song time (SPEC-NOTES 57d).
     #[wasm_bindgen(constructor)]
     pub fn new(
         level_json: &str,
@@ -440,6 +441,16 @@ impl TilesetView {
         let r = mpe_tileset::load(bytes);
         let diags = serde_json::to_string(&r.diags).unwrap_or_default();
         r.value.map(|ts| TilesetView { ts }).ok_or_else(|| JsValue::from_str(&diags))
+    }
+    /// Fills solid, one-way and hazard roles this tileset has no art for with the tiles of the
+    /// package `default_bytes` (the default tileset), so every collision cell of a level made
+    /// with other tile rules is drawn. Returns the role names filled, as JSON.
+    pub fn fill_missing_roles(&mut self, default_bytes: &[u8]) -> String {
+        let filled = match mpe_tileset::load(default_bytes).value {
+            Some(base) => self.ts.fill_missing_roles(&base),
+            None => Vec::new(),
+        };
+        serde_json::to_string(&filled.iter().map(|r| r.name()).collect::<Vec<_>>()).unwrap_or_default()
     }
     /// `{tile_px, atlases: [[w, h]], tiles: {key: {role, atlas, frames, anim, fps}}, parallax}`.
     pub fn info(&self) -> String {
