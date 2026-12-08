@@ -119,7 +119,9 @@ pub fn decode_rle(width: u32, height: u32, origin_ty: i32, rle_b64: &str) -> Res
         if run == 0 {
             return Err(corrupt("zero-length run"));
         }
-        if col_in_row + run > width as u64 {
+        // `col_in_row < width`, so the subtraction cannot underflow; comparing this way keeps a
+        // malformed run near u64::MAX from overflowing the sum.
+        if run > width as u64 - col_in_row {
             return Err(corrupt("run crosses a row end"));
         }
         if cells.len() as u64 + run > total {
@@ -188,5 +190,13 @@ mod tests {
         let e = decode_rle(10, 3, 0, &enc).unwrap_err();
         assert_eq!(e.level, crate::Level3::Error);
         assert!(decode_rle(10, 4, 0, "!!!").is_err());
+    }
+
+    #[test]
+    fn core05_rejects_huge_run_without_overflow() {
+        // A one-cell run followed by a run of u64::MAX: must be an error, not an overflow panic.
+        let e = decode_rle(2, 1, 0, "AAEA////////////AQ==").unwrap_err();
+        assert_eq!(e.code, "CORE_GRID_CORRUPT");
+        assert_eq!(e.level, crate::Level3::Error);
     }
 }

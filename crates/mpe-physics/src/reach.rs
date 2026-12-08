@@ -255,6 +255,13 @@ impl ReachGraph {
 
     /// Segments that can reach `goal`.
     pub fn can_reach(&self, goal: usize) -> Vec<bool> {
+        let mut targets = vec![false; self.segments.len()];
+        targets[goal] = true;
+        self.can_reach_any(&targets)
+    }
+
+    /// Segments that can reach any segment marked in `targets` (reverse BFS; targets included).
+    pub fn can_reach_any(&self, targets: &[bool]) -> Vec<bool> {
         let mut radj = vec![Vec::new(); self.segments.len()];
         for (a, ts) in self.adj.iter().enumerate() {
             for &b in ts {
@@ -263,8 +270,12 @@ impl ReachGraph {
         }
         let mut seen = vec![false; self.segments.len()];
         let mut q = std::collections::VecDeque::new();
-        seen[goal] = true;
-        q.push_back(goal);
+        for (i, &t) in targets.iter().enumerate() {
+            if t {
+                seen[i] = true;
+                q.push_back(i);
+            }
+        }
         while let Some(a) = q.pop_front() {
             for &b in &radj[a] {
                 if !seen[b] {
@@ -276,11 +287,13 @@ impl ReachGraph {
         seen
     }
 
-    /// Softlocks (09 sec 6.3): reachable segments that can neither reach the goal nor die.
+    /// Softlocks (09 sec 6.3): reachable segments from which the player can neither reach the goal
+    /// nor die. A segment that can reach a lethal-exit segment can die (go there, fall, respawn).
     pub fn softlocks(&self, spawn: usize, goal: usize) -> Vec<usize> {
         let from_spawn = self.reachable_from(spawn);
         let to_goal = self.can_reach(goal);
-        (0..self.segments.len()).filter(|&i| from_spawn[i] && !to_goal[i] && !self.lethal_exit[i]).collect()
+        let to_death = self.can_reach_any(&self.lethal_exit);
+        (0..self.segments.len()).filter(|&i| from_spawn[i] && !to_goal[i] && !to_death[i]).collect()
     }
 }
 

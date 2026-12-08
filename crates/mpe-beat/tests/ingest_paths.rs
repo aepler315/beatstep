@@ -47,3 +47,25 @@ fn ing06_silent_file_is_free_play() {
     assert_eq!(free[0][0].as_i64(), Some(0));
     assert_eq!(free.last().and_then(|r| r[1].as_i64()), Some(total));
 }
+
+#[test]
+fn ing06_quiet_clicks_below_silence_threshold_are_free_play() {
+    // A steady click track at -100 dBFS: ingest calls it silent, so analysis must not track it.
+    let rate = 44_100u32;
+    let mut pcm = vec![0.0f32; rate as usize * 20];
+    for (i, v) in pcm.iter_mut().enumerate() {
+        if i % (rate as usize / 2) < 64 {
+            *v = 1.0e-5;
+        }
+    }
+    let out = mpe_ingest::ingest_pcm(b"quiet clicks", rate, 1, pcm);
+    assert!(has(&out.diags, "ING_SILENT"));
+    let ing = out.value.expect("quiet file still ingests");
+    let a = analyze_beats(&ing.canonical, &BeatParams::default()).value.expect("analysis runs");
+    assert_eq!(a.artifact["beats"].as_array().map(|b| b.len()), Some(0), "no beats");
+    let free = a.artifact["free_regions"].as_array().expect("free_regions");
+    let total = ing.canonical.frames() as i64;
+    assert_eq!(free.len(), 1, "{free:?}");
+    assert_eq!(free[0][0].as_i64(), Some(0));
+    assert_eq!(free[0][1].as_i64(), Some(total));
+}
