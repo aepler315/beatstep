@@ -221,12 +221,18 @@ impl Print {
             .as_array()
             .map(|a| a.iter().filter_map(|w| Some((w[0].as_u64()? as u32, w[1].as_u64()? as u32))).collect())
             .unwrap_or_default();
+        // refinement slices the onset excerpt window by window, so a reversed window or one
+        // past the song would underflow or index out of bounds there
+        if let Some(&(a, b)) = windows.iter().find(|&&(a, b)| a > b || b > frames) {
+            return Err(format!("window [{a}, {b}] is reversed or past the song's {frames} frames"));
+        }
         let onset = match v["onset_excerpt"].as_str() {
             Some(s) => STANDARD.decode(s.as_bytes()).map_err(|_| "onset_excerpt is not valid base64".to_string())?,
             None => Vec::new(),
         };
-        let want: usize = windows.iter().map(|&(a, b)| (b.saturating_sub(a)) as usize * ENV_PER_FRAME).sum();
-        if !onset.is_empty() && onset.len() != want {
+        // in u64: the product could overflow a 32-bit usize (wasm32)
+        let want: u64 = windows.iter().map(|&(a, b)| (b - a) as u64 * ENV_PER_FRAME as u64).sum();
+        if !onset.is_empty() && onset.len() as u64 != want {
             return Err(format!("onset_excerpt holds {} frames, the windows need {want}", onset.len()));
         }
         Ok(Print { id: v["id"].as_str().unwrap_or("").to_string(), frames, records, windows, onset })
@@ -717,19 +723,22 @@ impl Index {
         };
         let (mut scored, mut hits) = self.score(&q.records, 1.0);
         let mut a0 = 1.0;
-        if !ok(&scored, &self.counts, q.records.len()) {
+        let mut accepted = ok(&scored, &self.counts, q.records.len());
+        if !accepted {
             for &sp in &SPEED_GRID {
                 let r = landmarks_at_speed(&q.peaks, sp);
                 let (s2, h2) = self.score(&r, sp);
-                let better = match (s2.first(), scored.first()) {
-                    (Some(a), Some(b)) => a.0 > b.0,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if better && ok(&s2, &self.counts, r.len()) {
+                if !ok(&s2, &self.counts, r.len()) {
+                    continue;
+                }
+                // an accepted hypothesis replaces the rejected plain result whatever its raw
+                // score; among accepted ones the higher score wins
+                let better = !accepted || s2.first().map(|a| a.0) > scored.first().map(|b| b.0);
+                if better {
                     scored = s2;
                     hits = h2;
                     a0 = sp;
+                    accepted = true;
                 }
             }
         }
