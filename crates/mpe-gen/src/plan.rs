@@ -226,7 +226,8 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
         };
         let (sp, np) = (sp as usize, np.max(1) as usize);
         let mut ph = Vec::new();
-        for p in sp..sp + np {
+        // Imported counts can be huge: only indexes below `phrases_v.len()` resolve.
+        for p in sp..sp.saturating_add(np).min(phrases_v.len()) {
             if let Some(pb) = phrase_beats(p) {
                 ph.push(pb);
             }
@@ -548,12 +549,23 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     for sec in &sections {
         let mut pts = section_grid(inp, sec, &bars, phrase_base, &mut grid_ticks);
         // Landing pad: nothing before the section's second beat; intro run before the first action.
-        let pad_end = if sec.start_beat + 1 < song.n() { song.ticks[sec.start_beat + 1] } else { i64::MAX };
+        // With no second beat (a beatless song is one free-play section) the pad is one default
+        // beat after the section start, so free play still gets its time-based points.
+        let pad_end = if sec.start_beat + 1 < song.n() {
+            song.ticks[sec.start_beat + 1]
+        } else {
+            sample_to_tick(sec.start_sample) + song.beat_ticks(sec.start_beat)
+        };
         let mut earliest = pad_end;
-        if sec.index == 0 && song.n() > 0 {
-            let (bs, m) = bars.of_beat[0];
-            let bar_end = song.ticks.get(bs + m).copied().unwrap_or(end_tick);
-            earliest = earliest.max(start_tick + (2 * r).max(bar_end - song.ticks[bs]));
+        if sec.index == 0 {
+            // Intro run: max(2 s, one bar); without beats there is no bar.
+            let bar = if song.n() > 0 {
+                let (bs, m) = bars.of_beat[0];
+                song.ticks.get(bs + m).copied().unwrap_or(end_tick) - song.ticks[bs]
+            } else {
+                0
+            };
+            earliest = earliest.max(start_tick + (2 * r).max(bar));
         }
         let mut latest = sample_to_tick(sec.end_sample) - min_spacing;
         if sec.index + 1 == sections.len() {
