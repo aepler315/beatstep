@@ -363,3 +363,90 @@ fn stand_in_structure_from_downbeats_verifies() {
         assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
     }
 }
+
+/// Plans a studio song and a live take of it with a hand-made version alignment at `ratio`,
+/// and checks every live action against the studio action at the same point in time, where
+/// there is one: `(live bar, slot) -> (studio bar, slot)` is `want`. Every bar is 4 beats.
+fn check_ratio_transfer(ratio: &str, studio_bpm: i64, live_bars: usize, want: fn(usize, u32) -> Option<(usize, u32)>) {
+    use mpe_gen::{make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(5, 0);
+    let plan_of = |beats: &Value, st: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+        let inp = GenInput {
+            beats,
+            beats_id: &bid,
+            structure: st,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        };
+        let (plan_key, _) = mpe_gen::keys(&inp);
+        make_plan(&inp, &plan_key)
+    };
+    // the same music: the studio beat grid is `studio_bpm / 120` times as dense as the live one
+    let studio_beats = live_bars * 4 * studio_bpm as usize / 120;
+    let (sb, ss) = (synth_beats(studio_bpm, studio_beats, 11, &[]), synth_structure(studio_beats, "ABABCB", 1, &[]));
+    let studio = plan_of(&sb, &ss, None);
+    let (lb, ls) = (synth_beats(120, live_bars * 4, 12, &[]), synth_structure(live_bars * 4, "ABABCB", 1, &[]));
+    // bar pairs in order, as `align_version` writes them
+    let pairs: Vec<Value> = match ratio {
+        "1:2" => (0..live_bars).flat_map(|a| [json!([a, 2 * a]), json!([a, 2 * a + 1])]).collect(),
+        _ => (0..live_bars).map(|a| json!([a, a / 2])).collect(),
+    };
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": ratio, "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"5".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio,
+        reference_structure: &ss,
+    };
+    let live = plan_of(&lb, &ls, Some(&tr));
+    let at: std::collections::BTreeMap<(usize, u32), _> =
+        studio.actions.iter().map(|a| ((a.p.beat / 4, a.p.slot % 64), (a.verb, a.class))).collect();
+    let (mut checked, mut late, mut wrong) = (0, 0, Vec::new());
+    for a in &live.actions {
+        let (bar, s) = (a.p.beat / 4, a.p.slot % 64);
+        if let Some(&w) = want(bar, s).and_then(|k| at.get(&k)) {
+            checked += 1;
+            late += usize::from(s >= 8);
+            if (a.verb, a.class) != w {
+                wrong.push((a.p.beat, s, (a.verb, a.class), w));
+            }
+        }
+    }
+    assert!(checked > 20 && late > 10, "{ratio}: too few comparable actions ({checked}, {late})");
+    assert!(
+        wrong.is_empty(),
+        "{ratio}: {} of {checked} live actions did not copy the studio action at their time: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// GEN-10 at the 1:2 and 2:1 beat ratios (08 sec 4.1, 10 sec 7; SPEC-NOTES 96). At 1:2 the
+/// studio was tracked at twice the live rate, so a live bar is aligned to two studio bars: live
+/// beat `k` is studio beat `2k` of the pair, and the second half of the live bar reads the second
+/// studio bar. At 2:1 a live bar is half a studio bar: live beat `k` is studio beat `k / 2` of
+/// that half.
+#[test]
+fn gen10_ratio_transfer_copies_the_same_point_in_time() {
+    check_ratio_transfer("1:2", 240, 32, |bar, s| {
+        let q = 2 * s;
+        Some(if q < 16 { (2 * bar, q) } else { (2 * bar + 1, q - 16) })
+    });
+    check_ratio_transfer("2:1", 60, 32, |bar, s| {
+        s.is_multiple_of(2).then_some((bar / 2, (bar as u32 % 2) * 8 + s / 2))
+    });
+}

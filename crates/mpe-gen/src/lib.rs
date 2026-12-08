@@ -61,18 +61,65 @@ pub struct Transfer<'a> {
 }
 
 impl Transfer<'_> {
-    /// Resolves the alignment and the studio plan to bars.
+    /// Resolves the alignment and the studio plan to bars. Every studio bar a live bar is paired
+    /// with is kept: at the 1:2 beat ratio a live bar spans two studio bars, at 2:1 half of one
+    /// (08 sec 4.1; SPEC-NOTES 96).
     pub fn resolve(&self, live_bars: usize) -> plan::TransferPlan {
-        let mut pair = vec![None; live_bars];
+        let starts = plan::bar_starts(self.reference_structure);
+        let meters: Vec<usize> = self.reference_structure["bars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["start_beat"].as_u64().is_some())
+            .map(|b| b["meter"].as_u64().unwrap_or(4).max(1) as usize)
+            .collect();
+        let mut studio: Vec<Vec<usize>> = vec![Vec::new(); live_bars];
+        // At 2:1 the k-th entry naming a studio bar is its k-th half (`bar_pairs` is in order).
+        let mut half = vec![0usize; live_bars];
+        let mut seen: std::collections::BTreeMap<usize, usize> = Default::default();
+        let ratio = self.alignment["beat_ratio"].as_str().unwrap_or("1:1");
         if self.alignment["kind"] == "version" {
             for p in self.alignment["bar_pairs"].as_array().into_iter().flatten() {
                 let (a, b) = (p[0].as_i64().unwrap_or(-1), p[1].as_i64().unwrap_or(-1));
-                if a >= 0 && b >= 0 && (a as usize) < live_bars && pair[a as usize].is_none() {
-                    pair[a as usize] = Some(b as usize);
+                if b < 0 {
+                    continue;
+                }
+                let k = seen.entry(b as usize).or_insert(0);
+                let nth = *k;
+                *k += 1;
+                if a >= 0 && (a as usize) < live_bars {
+                    let l = &mut studio[a as usize];
+                    if l.is_empty() {
+                        half[a as usize] = nth;
+                    }
+                    if !l.contains(&(b as usize)) {
+                        l.push(b as usize);
+                    }
                 }
             }
         }
-        let starts = plan::bar_starts(self.reference_structure);
+        let pair: Vec<Option<usize>> = studio.iter().map(|l| l.first().copied()).collect();
+        // The studio beats a live bar covers, where it is not one whole studio bar.
+        let span = studio
+            .iter()
+            .zip(&half)
+            .map(|(l, &h)| {
+                let at = |b: usize| Some((*starts.get(b)?, *meters.get(b)?));
+                match (ratio, l.as_slice()) {
+                    ("1:2", &[x, y]) if y == x + 1 => Some((at(x)?.0, at(x)?.1 + at(y)?.1)),
+                    ("2:1", &[x]) => {
+                        let (s0, n) = at(x)?;
+                        let first = n.div_ceil(2);
+                        match (n >= 2, h) {
+                            (true, 0) => Some((s0, first)),
+                            (true, 1) => Some((s0 + first, n - first)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
         let mut studio_bar: std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, _>> = Default::default();
         for a in &self.reference_plan.actions {
             if let Some(b) = plan::bar_of(&starts, a.p.beat) {
@@ -90,7 +137,14 @@ impl Transfer<'_> {
                     .unwrap_or(u32::MAX)
             })
             .collect();
-        plan::TransferPlan { pair, studio_bar, studio_label, studio_motifs: self.reference_plan.motifs.clone() }
+        plan::TransferPlan {
+            pair,
+            span,
+            studio_bar,
+            studio_label,
+            studio_motifs: self.reference_plan.motifs.clone(),
+            studio_starts: starts,
+        }
     }
 }
 
