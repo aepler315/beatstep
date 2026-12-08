@@ -148,6 +148,7 @@ version = "0.1.0"
 dependencies = [
  "mpe-beat",
  "mpe-core",
+ "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
  "serde_json",
@@ -162,6 +163,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "mpe-gen"
+version = "1.0.0"
+dependencies = [
+ "mpe-core",
+ "mpe-physics",
+ "serde_json",
 ]
 
 [[package]]
@@ -189,6 +199,7 @@ version = "0.1.0"
 dependencies = [
  "mpe-beat",
  "mpe-core",
+ "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
  "serde_json",

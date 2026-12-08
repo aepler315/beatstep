@@ -1,6 +1,7 @@
 //! `mpe-cli`: native tools for tests, benchmarks and corpus work (spec 01 sec 5).
 
 mod fuzz;
+mod gen;
 
 use mpe_core::selftest;
 use serde_json::Value;
@@ -18,6 +19,9 @@ commands:
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
   fuzz-ingest <seconds> <seed> <out dir> <files...>
                                           mutate the files and fuzz the decoder (ING-08)
+  gen <beats> <structure> <physics> <difficulty> <salt> [out.json]
+                                          generate and verify a level (spec 10)
+  gen-sweep <fixtures dir> <salts>        generation sweep over fixture and synthetic songs (GEN-05)
   id <file.json>                          print the content id of a JSON artifact
   jcs <file.json>                         print the RFC 8785 canonical form of a JSON artifact
 ";
@@ -59,6 +63,8 @@ fn main() -> ExitCode {
             }),
             _ => Err("fuzz-ingest needs whole numbers for seconds and seed".into()),
         },
+        Some("gen") => gen::cmd_gen(&args),
+        Some("gen-sweep") => gen::cmd_gen_sweep(&args),
         Some("id") => {
             one_json(&args).and_then(|v| mpe_core::content_id(&v).map_err(|e| e.to_string())).map(|s| println!("{s}"))
         }
@@ -162,7 +168,9 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
             other => return Err(format!("item {id}: unsupported kind {other:?}")),
         }
     }
-    for line in selftest::determinism_lines_with(module_lines(), &fixtures) {
+    let mut lines = module_lines();
+    lines.extend(mpe_gen::selftest::gen_lines(&fixtures));
+    for line in selftest::determinism_lines_with(lines, &fixtures) {
         println!("{line}");
     }
     for (id, bytes) in &audio {

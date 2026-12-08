@@ -78,3 +78,54 @@ fn hazard_pit_is_lethal_not_softlock() {
     let graph = build_graph(&g, &p, &ReachParams::default());
     assert!(graph.lethal_exit.iter().all(|&l| l));
 }
+
+/// The fast softlock check gives the same list as the full graph, with and without a softlock.
+#[test]
+fn softlocks_fast_matches_full_graph() {
+    use mpe_physics::reach::softlocks_fast;
+    use mpe_physics::U;
+    let p = mpe_physics::default_profile();
+    let params = ReachParams::default();
+    let check = |g: &Grid, spawn: (i64, i64), goal: (i64, i64)| {
+        let full = build_graph(g, &p, &params);
+        let s = full.segment_of(spawn.0, spawn.1, &p).unwrap();
+        let gl = full.segment_of(goal.0, goal.1, &p).unwrap();
+        let want: Vec<_> = full.softlocks(s, gl).into_iter().map(|i| full.segments[i]).collect();
+        let got = softlocks_fast(g, &p, &params, spawn, goal).unwrap();
+        assert_eq!(got, want);
+        want
+    };
+    // Ground with a high-walled pit: floor at row 0, walls 6 tiles up. Falling in is a softlock.
+    let mut g = Grid::new(40, 14, 0);
+    for c in 0..40 {
+        g.set(c, 0, SOLID);
+        if !(15..=20).contains(&c) {
+            for ty in 1..3 {
+                g.set(c, ty, SOLID);
+            }
+        }
+    }
+    for ty in 3..9 {
+        g.set(14, ty, SOLID);
+        g.set(21, ty, SOLID);
+    }
+    // Make the top of the walls standable and the run to them flat.
+    for c in 0..14 {
+        for ty in 3..9 {
+            g.set(c, ty, SOLID);
+        }
+    }
+    for c in 22..40 {
+        for ty in 3..9 {
+            g.set(c, ty, SOLID);
+        }
+    }
+    let locks = check(&g, (U, 9), (38 * U, 9));
+    assert!(!locks.is_empty(), "the pit should be a softlock");
+    // A plain floor has none.
+    let mut flat = Grid::new(30, 8, 0);
+    for c in 0..30 {
+        flat.set(c, 0, SOLID);
+    }
+    assert!(check(&flat, (U, 1), (28 * U, 1)).is_empty());
+}

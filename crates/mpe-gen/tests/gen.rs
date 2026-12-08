@@ -1,0 +1,272 @@
+//! GEN-01..12 (spec 15), as far as they run without the real-music corpus.
+
+mod common;
+use common::*;
+use mpe_gen::{GenParams, TileRules};
+use serde_json::Value;
+
+fn codes(level: &Value) -> Vec<String> {
+    level["diagnostics"].as_array().unwrap().iter().map(|d| d["code"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn gen01_same_inputs_same_bytes() {
+    for d in [1u8, 3, 5] {
+        let a = gen(d, 7);
+        let b = gen(d, 7);
+        assert_eq!(mpe_core::jcs(&a.level).unwrap(), mpe_core::jcs(&b.level).unwrap(), "d{d}");
+        assert_eq!(a.report, b.report);
+    }
+    // Salt changes the level.
+    assert_ne!(gen(3, 1).level["level_key"], gen(3, 2).level["level_key"]);
+}
+
+#[test]
+fn gen02_art_is_not_an_input() {
+    // Tileset art enters only the skin (M4); the level depends on physics and rules ids alone.
+    let p = physics();
+    let r1 = TileRules::default_for(&p.id());
+    let r2 = TileRules::default_for(&p.id());
+    let b = fixture("beats_click_120");
+    let s = fixture("structure_ABABCB");
+    let a = gen_with(&b, &s, &p, &r1, &GenParams::with(4, 0));
+    let c = gen_with(&b, &s, &p, &r2, &GenParams::with(4, 0));
+    assert_eq!(a.level, c.level);
+}
+
+#[test]
+fn gen03_physics_change_keeps_plan() {
+    let p = physics();
+    let mut q = p;
+    q.run_speed = p.run_speed * 9 / 10;
+    q.jump_velocity = p.jump_velocity * 21 / 20;
+    let b = fixture("beats_click_120");
+    let s = fixture("structure_ABABCB");
+    let params = GenParams::with(4, 0);
+    let a = gen_with(&b, &s, &p, &TileRules::default_for(&p.id()), &params);
+    let c = gen_with(&b, &s, &q, &TileRules::default_for(&q.id()), &params);
+    assert_eq!(a.level["plan_key"], c.level["plan_key"]);
+    assert_ne!(a.level["level_key"], c.level["level_key"]);
+    let plan = |o: &mpe_gen::GenOutput| -> Vec<(i64, String, String)> {
+        o.plan.actions.iter().map(|x| (x.p.tick, format!("{:?}", x.verb), format!("{:?}", x.class))).collect()
+    };
+    assert_eq!(plan(&a), plan(&c), "same musical plan");
+    assert_ne!(a.level["grid"]["rle"], c.level["grid"]["rle"], "new geometry");
+    assert_eq!(c.report["passed"], true, "{}", c.report);
+}
+
+#[test]
+fn gen04_actions_on_grid_and_spaced() {
+    for d in 1..=5u8 {
+        let o = gen(d, 0);
+        let plan = &o.plan;
+        for a in &plan.actions {
+            if !a.p.free {
+                assert!(plan.grid_ticks.binary_search(&a.p.tick).is_ok(), "d{d}: tick {} not on the grid", a.p.tick);
+            }
+        }
+        for w in plan.actions.windows(2) {
+            assert!(w[1].p.tick - w[0].p.tick >= plan.min_spacing, "d{d}: spacing below Δmin");
+        }
+        for a in o.level["actions"].as_array().unwrap() {
+            let t = a["tick"].as_i64().unwrap();
+            assert!(plan.actions.iter().any(|p| p.p.tick == t), "level action not from the plan");
+        }
+    }
+}
+
+fn sweep_set() -> Vec<(String, Value, Value)> {
+    let mut v = vec![("click120".to_string(), fixture("beats_click_120"), fixture("structure_ABABCB"))];
+    let ramp = fixture("beats_ramp_90_150");
+    let n = ramp["beats"].as_array().unwrap().len();
+    v.push(("ramp".into(), ramp, synth_structure(n, "ABACAB", 2, &[])));
+    for (bpm, labels) in [(90, "ABAB"), (128, "AABBA"), (150, "ABCAB"), (174, "ABAB")] {
+        let n = 128;
+        v.push((format!("synth{bpm}"), synth_beats(bpm, n, bpm as u64, &[]), synth_structure(n, labels, 2, &[])));
+    }
+    v
+}
+
+/// GEN-05 and GEN-06 on a reduced sweep (the full 10 000 runs with `mpe-cli gen-sweep`).
+#[test]
+fn gen05_06_sweep_verifies() {
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    let mut runs = 0;
+    let mut sections = 0;
+    let mut fallbacks = 0;
+    for (name, b, s) in sweep_set() {
+        for d in 1..=5u8 {
+            for salt in 0..2u32 {
+                let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, salt));
+                runs += 1;
+                assert_eq!(o.report["passed"], true, "{name} d{d} salt {salt}: {}", o.report["failures"]);
+                assert_eq!(o.report["softlock_free"], true, "{name} d{d} salt {salt}");
+                assert!(!codes(&o.level).contains(&"GEN_UNVERIFIED".to_string()));
+                sections += o.plan.sections.len();
+                fallbacks += codes(&o.level).iter().filter(|c| *c == "GEN_FALLBACK").count();
+            }
+        }
+    }
+    eprintln!("GEN-05: {runs} runs verified; section fallback rate {fallbacks}/{sections}");
+}
+
+#[test]
+fn gen07_motif_agreement() {
+    for d in 1..=5u8 {
+        let o = gen(d, 3);
+        let plan = &o.plan;
+        let mut same = 0;
+        let mut total = 0;
+        for s in plan.sections.iter().filter(|s| s.repeat_index > 0) {
+            let base = &plan.motifs[&s.label_index];
+            for a in plan.actions.iter().filter(|a| a.section == s.index) {
+                if let Some(&(v, c)) = base.get(&a.p.slot) {
+                    total += 1;
+                    same += usize::from(v == a.verb && c == a.class);
+                }
+            }
+        }
+        assert!(total > 0);
+        assert!(same * 100 >= total * 75, "d{d}: motif agreement {same}/{total}");
+    }
+}
+
+#[test]
+fn gen08_windows_match_rules() {
+    let p = physics();
+    for d in 1..=5u8 {
+        let o = gen(d, 0);
+        let diff = mpe_gen::difficulty(d);
+        let wt = mpe_core::decimal::round_div64(diff.window_ms * 240, 1000);
+        let start = o.level["start_tick"].as_i64().unwrap();
+        let acts = o.level["actions"].as_array().unwrap();
+        let mut table = mpe_physics::JumpTable::new(&p, 8);
+        let full = table.full_hold;
+        let mut prev_latest: Option<i64> = None;
+        for (i, a) in acts.iter().enumerate() {
+            let g = |k: &str| a[k].as_i64().unwrap();
+            let (t, e, l) = (g("tick"), g("window_early_ticks"), g("window_late_ticks"));
+            if a["kind"] == "drop" {
+                assert_eq!((e, l), (0, 0));
+                prev_latest = Some(g("land_latest_tick"));
+                continue;
+            }
+            let want_e = match prev_latest {
+                Some(lp) => wt.min(t - lp + p.jump_buffer_ticks as i64),
+                None => wt,
+            }
+            .max(0)
+            .min(t - start);
+            assert_eq!(e, want_e, "d{d} action {i}: early window");
+            // L = W_t cut so the late landing (holds h ± hold_tol) precedes the next late edge.
+            let hold = g("hold_ticks") as u32;
+            let dy = g("dy");
+            let hmin = hold.saturating_sub(diff.hold_tol as u32).max(1);
+            let hseq = (hold + diff.hold_tol as u32).min(full);
+            let maxland = (hmin..=hseq).filter_map(|h| table.landing(h, dy)).max().unwrap() as i64;
+            let tn = acts.get(i + 1).map(|n| n["tick"].as_i64().unwrap());
+            let want_l = match tn {
+                Some(tn) => wt.min(tn + wt - t - maxland),
+                None => l, // the goal bound is internal
+            };
+            assert_eq!(l, want_l, "d{d} action {i}: late window");
+            assert!(l <= wt && e <= wt);
+            prev_latest = Some(g("land_latest_tick"));
+        }
+    }
+}
+
+#[test]
+fn gen09_free_play_is_unjudged() {
+    let n = 128;
+    let b = synth_beats(120, n, 9, &[(80, 100)]);
+    let s = synth_structure(n, "ABCB", 2, &[2]);
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    let o = gen_with(&b, &s, &p, &rules, &GenParams::with(3, 0));
+    assert_eq!(o.report["passed"], true, "{}", o.report["failures"]);
+    let zones = o.level["zones"].as_array().unwrap();
+    assert_eq!(zones[2]["free_play"], true);
+    let beats = b["beats"].as_array().unwrap();
+    let (fa, fb) = (beats[80].as_i64().unwrap(), beats[100].as_i64().unwrap());
+    let free_sec = o.plan.sections[2].clone();
+    let mut free_actions = 0;
+    for a in o.level["actions"].as_array().unwrap() {
+        let bi = a["beat_index"].as_u64().unwrap() as usize;
+        let smp = beats[bi].as_i64().unwrap();
+        let in_free = a["section"] == 2 || (smp >= fa && smp < fb);
+        if in_free {
+            free_actions += 1;
+            assert!(a.get("subdivision").is_none(), "free-play action carries a subdivision");
+        }
+    }
+    assert!(free_actions > 0, "free play still gets obstacles");
+    assert!(free_sec.free_play);
+}
+
+#[test]
+fn gen11_extreme_rule_falls_back_and_verifies() {
+    let p = physics();
+    let mut rules = TileRules::default_for(&p.id());
+    rules.platform_min_tiles = 200;
+    let o = gen_with(&fixture("beats_click_120"), &fixture("structure_ABABCB"), &p, &rules, &GenParams::with(4, 0));
+    assert!(codes(&o.level).contains(&"GEN_FALLBACK".to_string()), "{:?}", codes(&o.level));
+    assert_eq!(o.report["passed"], true, "{}", o.report["failures"]);
+}
+
+/// GEN-12: a 10-minute song at d5. Spec 14 sec 5.1 asks for ≤ 0.5 s generation plus ≤ 1 s
+/// verification on desktop; the assert is looser so shared CI runners do not flake.
+#[test]
+fn gen12_ten_minute_song_d5() {
+    let n = 1200; // 10 minutes at 120 BPM
+    let b = synth_beats(120, n, 12, &[]);
+    let s = synth_structure(n, "ABABCBABABCBABABCBAB", 4, &[]);
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    let t = std::time::Instant::now();
+    let o = gen_with(&b, &s, &p, &rules, &GenParams::with(5, 0));
+    let el = t.elapsed();
+    eprintln!(
+        "GEN-12: {} actions, width {}, {:?} (generation + verification)",
+        o.level["actions"].as_array().unwrap().len(),
+        o.level["grid"]["width"],
+        el
+    );
+    assert_eq!(o.report["passed"], true, "{}", o.report["failures"]);
+    assert!(el.as_secs_f64() < 6.0, "{el:?}");
+}
+
+fn level_grid(level: &Value) -> mpe_core::grid::Grid {
+    let g = &level["grid"];
+    mpe_core::grid::decode_rle(
+        g["width"].as_u64().unwrap() as u32,
+        g["height"].as_u64().unwrap() as u32,
+        g["origin_ty"].as_i64().unwrap() as i32,
+        g["rle"].as_str().unwrap(),
+    )
+    .unwrap()
+}
+
+/// GEN-06 with trenches (non-lethal pits), and the fast softlock check against the full graph.
+#[test]
+fn gen06_trenches_and_full_graph_agree() {
+    use mpe_physics::reach::{build_graph, softlocks_fast, ReachParams};
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    for d in [3u8, 5] {
+        let mut params = GenParams::with(d, 0);
+        params.lethal_pits = mpe_gen::Pits::Never;
+        let o = gen_with(&fixture("beats_click_120"), &fixture("structure_ABABCB"), &p, &rules, &params);
+        assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
+        let g = level_grid(&o.level);
+        let spawn = (o.level["spawn"]["x"].as_i64().unwrap(), 4);
+        let goal = (o.level["goal"]["tx"].as_i64().unwrap() * mpe_physics::U, o.level["goal"]["ty"].as_i64().unwrap());
+        let full = build_graph(&g, &p, &ReachParams::default());
+        let s = full.segment_of(spawn.0, spawn.1, &p).unwrap();
+        let gl = full.segment_of(goal.0, goal.1, &p).unwrap();
+        let want: Vec<_> = full.softlocks(s, gl).into_iter().map(|i| full.segments[i]).collect();
+        assert!(want.is_empty(), "d{d}: {want:?}");
+        assert_eq!(softlocks_fast(&g, &p, &ReachParams::default(), spawn, goal).unwrap(), want);
+    }
+}

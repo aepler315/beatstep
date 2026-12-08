@@ -283,3 +283,104 @@ impl ReachGraph {
         (0..self.segments.len()).filter(|&i| from_spawn[i] && !to_goal[i] && !self.lethal_exit[i]).collect()
     }
 }
+
+/// Softlocks without building every edge (10 sec 8.3 at generation speed).
+///
+/// Returns the same list as `build_graph(grid, p, params).softlocks(spawn, goal)`, with the
+/// spawn and goal segments found from body positions; `None` when either is not on a segment.
+/// Fast path: walking right to left, a segment is marked good as soon as walking off it is
+/// lethal or one simulated move (same moves as `build_graph`) lands on a good segment. When every
+/// segment is good there can be no softlock. Otherwise the full graph decides.
+pub fn softlocks_fast(
+    grid: &Grid,
+    p: &PhysicsProfile,
+    params: &ReachParams,
+    spawn: (i64, i64),
+    goal: (i64, i64),
+) -> Option<Vec<Segment>> {
+    let world = GridWorld::new(grid);
+    let segs = standing_segments(grid, p);
+    let at = |x: i64, ty: i64| {
+        let mut b = Body::new(x, ty * U, true);
+        b.grounded = true;
+        segment_at(&segs, &b, p)
+    };
+    let (spawn_i, goal_i) = (at(spawn.0, spawn.1)?, at(goal.0, goal.1)?);
+    let full = full_hold_ticks(p).max(1);
+    let mut holds: Vec<u32> = (1..=full).step_by(params.hold_step.max(1) as usize).collect();
+    if *holds.last().unwrap() != full {
+        holds.push(full);
+    }
+    holds.reverse();
+    let w = p.hitbox_w as i64;
+    let n = segs.len();
+    let mut good = vec![false; n];
+    good[goal_i] = true;
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(segs[i].c0), segs[i].ty));
+    // Successors found so far, for the fixpoint over segments that were not settled at once.
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &i in &order {
+        if good[i] {
+            continue;
+        }
+        let s = segs[i];
+        for (policy, x0) in [(Policy::WalkOffRight, (s.c1 + 1) * U - w), (Policy::WalkOffLeft, s.c0 * U)] {
+            match simulate_move(&world, &segs, p, i, x0, policy, 0, params.max_ticks) {
+                MoveEnd::Died => good[i] = true,
+                MoveEnd::Landed(to, _) => succ[i].push(to),
+                MoveEnd::Timeout => {}
+            }
+        }
+        if good[i] || succ[i].iter().any(|&t| good[t]) {
+            good[i] = true;
+            continue;
+        }
+        let mut xs: Vec<i64> = Vec::new();
+        for c in s.c0..=s.c1 {
+            if c * U + w <= (s.c1 + 1) * U {
+                xs.push(c * U);
+            }
+            if (c + 1) * U - w >= s.c0 * U {
+                xs.push((c + 1) * U - w);
+            }
+        }
+        xs.sort();
+        xs.dedup();
+        xs.reverse();
+        'search: for &x0 in &xs {
+            for &h in &holds {
+                for policy in [Policy::RunRight, Policy::RunLeft] {
+                    if let MoveEnd::Landed(to, _) = simulate_move(&world, &segs, p, i, x0, policy, h, params.max_ticks)
+                    {
+                        if to != i {
+                            if good[to] {
+                                good[i] = true;
+                                break 'search;
+                            }
+                            succ[i].push(to);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Fixpoint over the successors seen.
+    loop {
+        let mut changed = false;
+        for i in 0..n {
+            if !good[i] && succ[i].iter().any(|&t| good[t]) {
+                good[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if good.iter().all(|&g| g) {
+        return Some(Vec::new());
+    }
+    let g = build_graph(grid, p, params);
+    Some(g.softlocks(spawn_i, goal_i).into_iter().map(|i| g.segments[i]).collect())
+}
