@@ -201,7 +201,14 @@ impl Attn {
         let out = Lin::new(w, &format!("{name}.to_out.0"), false)?;
         let heads = gates.out;
         let dh = qkv.out / 3 / heads.max(1);
-        if heads == 0 || dh * heads * 3 != qkv.out || qkv.inp != norm.len() || out.inp != heads * dh || dh % 2 != 0 {
+        // dh 0 would scale scores by 1/√0
+        if heads == 0
+            || dh == 0
+            || dh * heads * 3 != qkv.out
+            || qkv.inp != norm.len()
+            || out.inp != heads * dh
+            || dh % 2 != 0
+        {
             return Err(format!("{name}: attention shapes do not fit together"));
         }
         Ok(Attn { norm, qkv, gates, out, heads, dh })
@@ -323,7 +330,9 @@ struct ConvBlock {
 impl ConvBlock {
     fn new(w: &Weights, conv: &str, bn: &str) -> Result<ConvBlock, String> {
         let t = w.get(&format!("{conv}.weight"))?;
-        if t.shape.len() != 4 || t.shape[3] != 3 {
+        // a zero size would divide by the kernel height (the stride) or index channels that
+        // the previous layer never made
+        if t.shape.len() != 4 || t.shape[3] != 3 || t.shape.contains(&0) {
             return Err(format!("{conv}: unexpected kernel shape {:?}", t.shape));
         }
         let bn = Bn::new(w, bn)?;
@@ -430,6 +439,12 @@ impl BeatThis {
             Some((_, t)) => t.data.clone(),
             None => (0..dh / 2).map(|i| 1.0 / dmath::powf(10_000.0, (2 * i) as f32 / dh as f32)).collect(),
         };
+        // every attention rotates `dh / 2` pairs from the shared table (an empty stored table
+        // would be indexed past its end)
+        let attns = blocks.iter().filter_map(|b| b.partial.as_ref()).flat_map(|p| [&p.attn_f, &p.attn_t]);
+        if attns.chain(layers.iter().map(|l| &l.0)).any(|a| freqs.len() < a.dh / 2) {
+            return Err("the rotary embedding has fewer frequencies than an attention head needs".into());
+        }
         let sum_head = w.header["hparams"]["sum_head"].as_bool().unwrap_or(true);
         Ok(BeatThis {
             bn1d,

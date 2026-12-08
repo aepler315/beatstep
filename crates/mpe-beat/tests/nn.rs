@@ -138,3 +138,45 @@ fn neural_artifact_and_post_processing() {
     assert_eq!(art["beat_confidence"].as_array().unwrap().len(), beats.len());
     assert_eq!(art["id"], serde_json::json!(mpe_core::content_id(&art).unwrap()));
 }
+
+/// A malformed file with a zero-sized kernel (or head, or rotary table) is refused when the
+/// model is built: inference used to divide by the zero kernel height and panic.
+#[test]
+fn zero_sized_layers_are_refused_when_loading() {
+    let bytes = weights::random("tiny", TINY, 2);
+    let load = || weights::Weights::parse(&bytes).unwrap();
+    assert!(nn::BeatThis::from_weights(&load()).is_ok());
+    let with = |name: &str, shape: Vec<usize>| {
+        let mut w = load();
+        let t = w.tensors.get_mut(name).unwrap();
+        t.data = vec![0.0; shape.iter().product()];
+        t.shape = shape;
+        nn::BeatThis::from_weights(&w)
+    };
+    let (sd, hd) = (TINY.stem_dim, TINY.head_dim);
+    for shape in [vec![sd, 1, 0, 3], vec![sd, 0, 4, 3], vec![0, 1, 4, 3]] {
+        assert!(with("frontend.stem.conv2d.weight", shape.clone()).is_err(), "stem {shape:?}");
+    }
+    assert!(with("frontend.blocks.1.conv2d.weight", vec![4 * sd, 2 * sd, 0, 3]).is_err());
+    // the rotary table may be stored; an empty one is refused, a full one is used
+    let rope = |n: usize| {
+        let mut w = load();
+        let t = weights::Tensor { shape: vec![n], data: vec![0.5; n] };
+        w.tensors.insert("transformer_blocks.rotary_embed.freqs".into(), t);
+        nn::BeatThis::from_weights(&w)
+    };
+    assert!(rope(0).is_err());
+    assert!(rope(hd / 2).is_ok());
+    // a head of width 0: 3·heads·0 = 0 rows of to_qkv, which fit the old shape check
+    let p = "transformer_blocks.layers.0.0";
+    let mut z = load();
+    for (n, s) in [
+        (format!("{p}.to_qkv.weight"), vec![0, TINY.transformer_dim]),
+        (format!("{p}.to_out.0.weight"), vec![TINY.transformer_dim, 0]),
+    ] {
+        let t = z.tensors.get_mut(&n).unwrap();
+        t.data = Vec::new();
+        t.shape = s;
+    }
+    assert!(nn::BeatThis::from_weights(&z).is_err());
+}

@@ -573,4 +573,34 @@ mod tests {
         assert_eq!(nn::tier_for(Some("")).0, mpe_beat::Tier::Classic);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A weights file with a zero-height convolution kernel parses, but used to load and then
+    /// panic on the first non-silent audio; it is now refused at load, with the classic result.
+    #[test]
+    fn zero_sized_kernels_are_refused_with_the_classic_fallback() {
+        let shape = mpe_beat::nn::weights::Shape { stem_dim: 16, head_dim: 16, transformer_dim: 64, n_layers: 1 };
+        let w = mpe_beat::nn::Weights::parse(&mpe_beat::nn::weights::random("tiny", shape, 1)).unwrap();
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| match n.as_str() {
+                "frontend.stem.conv2d.weight" => (n.clone(), vec![16, 1, 0, 3], Vec::new()),
+                _ => (n.clone(), t.shape.clone(), t.data.clone()),
+            })
+            .collect();
+        let bytes = mpe_beat::nn::Weights::write("zero kernel", w.header["hparams"].clone(), &tensors);
+        assert!(mpe_beat::nn::Weights::parse(&bytes).is_ok(), "the file itself parses");
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-zero-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("zero.mpnn");
+        std::fs::write(&p, &bytes).unwrap();
+        let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(model.is_none());
+        assert!(refused.is_some_and(|w| w.contains("kernel shape")));
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
+        assert_eq!(r.value.expect("classic result").artifact["tier"], "classic");
+    }
 }
