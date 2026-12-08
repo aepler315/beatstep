@@ -7,6 +7,7 @@ import { Controls } from './input.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
+import { alignedPcm } from './chunks.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -15,7 +16,7 @@ const state = {
   tileset: null, // package bytes
   view: null,
   renderer: null,
-  song: null, // { name, beats, structure, rate, channels, frames, pcm }
+  song: null, // { name, beats, structure, rate, channels, frames, pcm, pcm0, imported }
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
   difficulty: 3, // of the current level
@@ -80,7 +81,7 @@ $('file').addEventListener('change', async (e) => {
     const bytes = await f.arrayBuffer();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
-    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm };
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
@@ -112,13 +113,15 @@ function showLevel(out) {
   const passed = out.report && out.report.passed;
   status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
   $('play').disabled = false;
-  $('share').disabled = false;
+  // a level built from a share's analysis cannot be shared again: export would embed this
+  // file's own analysis, and the level would not rebuild from it
+  $('share').disabled = !!state.song.imported;
 }
 
 // ---- level shares (13 sec 6): the file holds the analysis and the recipe, never audio ----
 
 $('share').addEventListener('click', async () => {
-  if (!state.song || !state.level || state.level.shared) return;
+  if (!state.song || !state.level || state.song.imported) return;
   try {
     const r = await ask({
       type: 'share_export',
@@ -138,16 +141,10 @@ $('share').addEventListener('click', async () => {
   }
 });
 
-// Moves the recipient's audio onto the sharer's timeline: `s_share = s + offset` (07 sec 6).
+// Moves the recipient's audio onto the sharer's timeline: `s_share = s + offset` (07 sec 6),
+// from the decoded audio each time (0 restores it).
 function alignAudio(song, offsetSamples) {
-  const shift = Math.round((offsetSamples * song.rate) / SR);
-  if (!shift) return;
-  song.pcm = song.pcm.map((ch) => {
-    const out = new Float32Array(Math.max(0, ch.length + shift));
-    if (shift > 0) out.set(ch, shift);
-    else out.set(ch.subarray(-shift));
-    return out;
-  });
+  song.pcm = alignedPcm(song.pcm0, offsetSamples, song.rate, SR);
   song.frames = song.pcm[0].length;
 }
 
@@ -155,10 +152,9 @@ function useShared(out) {
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
   state.song.structure = JSON.stringify(out.structure);
-  out.shared = true;
+  state.song.imported = true;
   state.level = out;
   showLevel(out);
-  $('share').disabled = true;
 }
 
 $('sharefile').addEventListener('change', async (e) => {
@@ -185,7 +181,10 @@ $('sharefile').addEventListener('change', async (e) => {
       status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
       return;
     }
-    if (out.map.kind !== 'identity') alignAudio(state.song, out.map.offset_samples);
+    // this import supersedes an earlier one that did not match
+    state.shared = null;
+    $('sharedplay').hidden = true;
+    alignAudio(state.song, out.map.kind !== 'identity' ? out.map.offset_samples : 0);
     useShared(out);
     const notes = warn.map((d) => d.message).join(' ');
     status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);
@@ -195,6 +194,7 @@ $('sharefile').addEventListener('change', async (e) => {
 });
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
+  alignAudio(state.song, 0);
   useShared(state.shared);
   state.shared = null;
   $('sharedplay').hidden = true;
