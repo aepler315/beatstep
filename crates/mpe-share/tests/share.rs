@@ -226,10 +226,14 @@ fn tampered_excerpt_bounds_are_refused_not_allocated() {
 }
 
 fn tampered(f: &Fixture, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    tampered_with(f, |j| mpe_core::jcs(j).unwrap(), edit)
+}
+
+fn tampered_with(f: &Fixture, write: impl FnOnce(&Value) -> Vec<u8>, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     let text = mpe_share::gzip::decompress(&f.bytes, 64 << 20).unwrap();
     let mut j: Value = serde_json::from_slice(&text).unwrap();
     edit(&mut j);
-    mpe_share::gzip::compress(&mpe_core::jcs(&j).unwrap())
+    mpe_share::gzip::compress(&write(&j))
 }
 
 #[test]
@@ -266,6 +270,30 @@ fn reversed_excerpt_windows_skip_matching_instead_of_panicking() {
     assert!(c.contains(&"SHARE_FIELD".into()) && c.contains(&"SHARE_NO_MATCH".into()), "{c:?}");
     assert_eq!(i.options, vec!["play_anyway", "analyze_as_new"]);
     assert_eq!(key(&i), f.level_key);
+}
+
+#[test]
+fn imported_beats_near_the_sample_limit_do_not_overflow_the_overrides() {
+    // a tempo_double between beats at i64::MAX - 1 and i64::MAX summed past i64::MAX and
+    // trapped before the generator's length check could refuse the timeline
+    let f = fixture();
+    // written as plain JSON: the canonical form has no exact spelling for these integers
+    let bad = tampered_with(
+        f,
+        |j| serde_json::to_vec(j).unwrap(),
+        |j| {
+            j["beats"]["beats"] = serde_json::json!([i64::MAX - 1, i64::MAX]);
+            j["beats"]["beat_confidence"] = serde_json::json!([1, 2]);
+            j["beats"]["beat_intensity"] = serde_json::json!([1, 2]);
+            j["beats"]["downbeats"] = serde_json::json!([0]);
+            j["override"] = serde_json::json!({ "schema": "mpe.override/1",
+            "ops": [{ "op": "tempo_double" }, { "op": "nudge_all", "samples": i64::MAX }] });
+        },
+    );
+    let r = import(&bad, &f.pcm);
+    let c = codes(&r.diags);
+    assert!(c.contains(&"SHARE_FIELD".into()), "{c:?}");
+    assert!(r.value.as_ref().is_none_or(|i| i.level.is_none()), "{c:?}");
 }
 
 #[test]
