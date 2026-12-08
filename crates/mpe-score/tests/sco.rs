@@ -6,7 +6,9 @@ use mpe_physics::PhysicsProfile;
 use mpe_score::calib::{clicks, tap_offset, TapResult};
 use mpe_score::replay::{events_from_bytes, events_to_bytes};
 use mpe_score::score::{grade_for, Grade};
-use mpe_score::{play, score, score_replay, Assists, Level, Replay, RunEvent, ATTEMPT, JUMP, RIGHT};
+use mpe_score::{
+    play, score, score_replay, score_with_loop, Assists, Level, LoopMap, Replay, Run, RunEvent, ATTEMPT, JUMP, RIGHT,
+};
 use serde_json::Value;
 
 fn fixture(n: &str) -> Value {
@@ -326,4 +328,85 @@ fn sco10_replay_size_and_round_trip() {
     // Garbage is rejected, never a panic.
     assert!(events_from_bytes(&[0xff; 12]).is_err());
     assert!(events_from_bytes(&[5, 1]).is_err());
+}
+
+/// The fixture song's audio runs 96.5 s (2 127 825 frames at 22 050 Hz); its last beat is at
+/// 95.5 s. The shell loops the last phrase from 88 s (13 sec 5).
+fn fixture_loop() -> LoopMap {
+    LoopMap::new(88_000_000, 96_500_000).unwrap()
+}
+
+/// The report for one take-off of judged action `i` pressed at song time `press_us`.
+fn one_press(f: &Fx, i: usize, press_us: i64, lp: Option<&LoopMap>) -> Value {
+    let l = f.l();
+    let (press_tick, _) = mpe_score::tick_sub(press_us);
+    let run = Run {
+        events: vec![RunEvent::Takeoff { action: i, press_tick, press_us }],
+        deaths: 0,
+        cleared: true,
+        tick: press_tick + 1,
+        play_ticks: 1,
+        trace: Vec::new(),
+    };
+    let r = score_with_loop(&l, &f.song(), &run, Assists::default(), lp);
+    r["judgments"].as_array().unwrap().iter().find(|j| j["action"] == i).unwrap().clone()
+}
+
+#[test]
+fn sco_presses_during_the_end_loop_are_judged_against_the_looped_beats() {
+    let f = fx(3);
+    let l = f.l();
+    let lp = fixture_loop();
+    let i = l.actions.iter().position(|a| a.judged).unwrap();
+    // Exactly on a looped beat: on time. The loop's beat at 89.5 s is heard at 98 s, 106.5 s, …;
+    // its first beat (88 s) at each seam, 96.5 s and 105 s.
+    for t in [96_500_000, 98_000_000, 105_000_000, 106_500_000, 96_500_000 + 9 * lp.len_us()] {
+        let j = one_press(&f, i, t, Some(&lp));
+        assert_eq!((j["grade"].as_str(), j["error_us"].as_i64()), (Some("perfect"), Some(0)), "{t}: {j}");
+        // Without the loop the grid stops at the last beat: off, as before.
+        assert_eq!(one_press(&f, i, t, None)["grade"], "off", "{t}");
+    }
+    // Either side of a seam: 40 ms before the head heard at 105 s, 20 ms after the seam at 96.5 s.
+    assert_eq!(one_press(&f, i, 104_960_000, Some(&lp))["error_us"], -40_000);
+    assert_eq!(one_press(&f, i, 96_520_000, Some(&lp))["error_us"], 20_000);
+    // Just before the audio's end the loop's first beat, heard at the end, is the nearest.
+    assert_eq!(one_press(&f, i, 96_480_000, Some(&lp))["error_us"], -20_000);
+    // Earlier presses are judged against the song's own grid, loop or not.
+    for t in [2_010_000, 50_000_000, 87_990_000, 95_490_000] {
+        assert_eq!(one_press(&f, i, t, Some(&lp)), one_press(&f, i, t, None), "{t}");
+    }
+}
+
+#[test]
+fn sco_replay_loop_field_round_trips_and_is_optional() {
+    let f = fx(3);
+    let l = f.l();
+    let golden = l.golden_events(&f.song());
+    let mut r = Replay::new(&l.level_key, l.start_tick, golden.clone());
+    r.looped = Some(fixture_loop());
+    let v = r.to_json();
+    assert_eq!(v["loop"], serde_json::json!({"loop_start_us": 88_000_000, "end_us": 96_500_000}));
+    assert_eq!(Replay::from_json(&v).unwrap(), r);
+    // An old replay without the field loads with no loop.
+    let mut old = v.clone();
+    old.as_object_mut().unwrap().remove("loop");
+    assert_eq!(Replay::from_json(&old).unwrap().looped, None);
+    // A loop that cannot be rebuilt is an error, never a silent change of judging.
+    for bad in [
+        serde_json::json!({"loop_start_us": 5}),
+        serde_json::json!({"loop_start_us": 10, "end_us": 5}),
+        serde_json::json!({"loop_start_us": 0, "end_us": 100_000}),
+        serde_json::json!({"loop_start_us": -1, "end_us": 9_000_000}),
+        serde_json::json!({"loop_start_us": 0, "end_us": i64::MAX}),
+    ] {
+        let mut b = v.clone();
+        b["loop"] = bad.clone();
+        assert!(Replay::from_json(&b).is_err(), "{bad}");
+    }
+    // The golden path ends before the loop: the same report with the loop as without it.
+    assert_eq!(
+        score_replay(&f.level, &f.beats, &f.p, &r).unwrap(),
+        f.report(golden, Assists::default()),
+        "pre-loop judging unchanged"
+    );
 }

@@ -360,10 +360,13 @@ async function play() {
       player.start(s, at, assists.speed_permille);
     }
     player.pump();
-    const heard = game.heard_us(now);
-    const shown = heard + Number($('visual').value) * 1000;
+    // Draw the moment the player will hear when the frame reaches the screen (12 sec 5): the
+    // player and camera come from the state at heard + visual offset, a kept snapshot or a
+    // discarded prediction, so the offset never touches the simulation or judging.
+    const visualUs = Number($('visual').value) * 1000 || 0;
+    const shown = game.heard_us(now) + visualUs;
     const fade = game.waiting_for_respawn() ? (performance.now() - deathAt) / 300 : 0;
-    state.renderer.draw(game.body(), beatAt(song.beatsV, shown), shown, { fade, cue: assists.beat_cue });
+    state.renderer.draw(game.visual_body(now, visualUs), beatAt(song.beatsV, shown), shown, { fade, cue: assists.beat_cue });
     $('hud').textContent = `deaths ${game.body()[8]}`;
     requestAnimationFrame(tick);
   };

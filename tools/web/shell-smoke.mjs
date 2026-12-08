@@ -73,6 +73,14 @@ while (!game.done() && frames < 60 * 900) {
   } else if (game.waiting_for_respawn()) {
     game.respawn(ctxUs + 300_000);
   }
+  // What main.js draws (12 sec 5): offset 0 is the simulation state itself; a negative offset
+  // reads a kept snapshot behind it, a positive one a prediction ahead (visual only).
+  const body = game.body();
+  assert.deepEqual(game.visual_body(ctxUs, 0), body, `frame ${frames}: offset 0 draws the state`);
+  const behind = game.visual_body(ctxUs, -50_000)[6];
+  const ahead = game.visual_body(ctxUs, 50_000)[6];
+  assert.ok(behind <= body[6] && body[6] - behind <= 12, `frame ${frames}: ${behind} behind ${body[6]}`);
+  assert.ok(ahead >= body[6] && ahead - body[6] <= 12, `frame ${frames}: ${ahead} ahead of ${body[6]}`);
   // What the audio scheduler would plan for the next 1.5 s.
   const until = usToFrame(game.song_us(ctxUs) + 1_500_000, track.rate());
   if (until > planned) {
@@ -89,6 +97,7 @@ assert.equal(deaths, 0);
 assert.equal(rep.assist, true);
 assert.ok(JSON.parse(game.replay()).events.length >= 1);
 assert.equal(JSON.parse(game.replay()).late_events, undefined, 'the held state is not a late event');
+if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Math.max(0, endUs - 8_000_000), end_us: endUs }, 'the replay carries the loop');
 
 // A stall long enough for a resync, with right held and no jumps: the player dies while the
 // simulation catches up. The death goes through the fade and respawn (13 sec 3.2, 4) instead

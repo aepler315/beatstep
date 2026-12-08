@@ -117,7 +117,8 @@ export class Renderer {
   }
 
   /**
-   * @param {number[]} body  Game.body(): [x, y, vx, vy, grounded, dead, tick, locked, deaths, done]
+   * @param {number[]} body  Game.visual_body() (or Game.body()): [x, y, vx, vy, grounded, dead, tick,
+   *   locked, deaths, done], the state at the song time drawn; the camera follows it
    * @param {number} beat     fractional beat index heard now (beat pulse and animation)
    * @param {number} songUs   song time drawn
    * @param {{ fade?: number, cue?: boolean }} opts
