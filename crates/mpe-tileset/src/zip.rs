@@ -69,15 +69,19 @@ pub fn read(bytes: &[u8]) -> Result<Archive, Diag> {
     if !bytes.starts_with(b"PK") {
         return Err(Diag::error("TS_NOT_ZIP", "not a ZIP archive"));
     }
-    // End of central directory: the last signature within the final 64 KiB + 22 bytes.
+    // End of central directory: the last signature within the final 64 KiB + 22 bytes, with the
+    // whole 22-byte record inside the file.
     let lo = bytes.len().saturating_sub(22 + 65_535);
     let eocd = (lo..=bytes.len().saturating_sub(22))
         .rev()
+        .filter(|&o| o + 22 <= bytes.len())
         .find(|&o| u32_at(bytes, o) == Some(EOCD))
         .ok_or_else(|| Diag::error("TS_NOT_ZIP", "no end of central directory record"))?;
-    let n = u16_at(bytes, eocd + 10).unwrap() as usize;
-    let cd_size = u32_at(bytes, eocd + 12).unwrap() as usize;
-    let cd_off = u32_at(bytes, eocd + 16).unwrap() as usize;
+    let eocd_field = |o: usize| u16_at(bytes, eocd + o).ok_or_else(|| corrupt("end of central directory truncated"));
+    let eocd_field32 = |o: usize| u32_at(bytes, eocd + o).ok_or_else(|| corrupt("end of central directory truncated"));
+    let n = eocd_field(10)? as usize;
+    let cd_size = eocd_field32(12)? as usize;
+    let cd_off = eocd_field32(16)? as usize;
     if n == 0xFFFF || cd_off == 0xFFFF_FFFF || cd_size == 0xFFFF_FFFF {
         return Err(corrupt("ZIP64 archives are not supported"));
     }

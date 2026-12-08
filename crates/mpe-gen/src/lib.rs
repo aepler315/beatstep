@@ -25,6 +25,9 @@ pub const GEN_VERSION: &str = "mpe-gen/1.0.0";
 /// Repair rounds after the first build (10 sec 8.4).
 const MAX_REPAIRS: usize = 8;
 const MAX_WIDTH: i64 = 1_000_000;
+/// Longest song span in ticks: the ingest's 3-hour cap (05 sec 2.5) plus a minute. Per-tick
+/// work (free-play points, verification traces) scales with it even when the grid is narrow.
+const MAX_SPAN_TICKS: i64 = (3 * 3600 + 60) * TICK_HZ;
 /// Spawn x in units.
 pub const SPAWN_X: i64 = 2 * U;
 /// Outro run after the goal, ticks (10 sec 2.3).
@@ -156,13 +159,36 @@ fn build(inp: &GenInput, plan: &Plan, level_key: &str, bans: &BTreeSet<Ban>) -> 
     let mut geo = Geo::new(inp.physics, inp.rules, diff, inp.params, plan, level_key, mf, SPAWN_X);
     let mut st = geo.build(bans);
     let goal_tx = geo.runner.col(plan.end_tick).max(1);
-    let outro_end = geo.runner.col(plan.end_tick + OUTRO_TICKS) + 2;
+    let outro_end = outro_end(&geo.runner, plan.end_tick);
     let ty = st.ty;
     while (st.cols.len() as i64) <= outro_end.max(goal_tx + 1) {
         st.cols.push(Col::ground(ty));
     }
     let goal_ty = st.cols[goal_tx as usize].top.unwrap_or(ty);
     Built { st, goal: (goal_tx, goal_ty), fallbacks: geo.fallbacks, dropped: geo.dropped }
+}
+
+/// Last column of the outro run (10 sec 2.3); `build` lays ground up to it.
+fn outro_end(runner: &world::Runner, end_tick: i64) -> i64 {
+    runner.col(end_tick + OUTRO_TICKS) + 2
+}
+
+/// `GEN_TOO_LONG` before anything is allocated per tick or per column: the song span, then the
+/// projected grid width (the heightmap ends with the outro run, past every action).
+fn too_long(inp: &GenInput) -> Option<Diag> {
+    let song = Song::from_beats(inp.beats);
+    let (start_tick, end_tick) = plan::span(&song);
+    let first = song.ticks.first().copied().unwrap_or(start_tick).min(start_tick);
+    let ticks = end_tick.saturating_sub(first);
+    if ticks > MAX_SPAN_TICKS {
+        return Some(Diag::error("GEN_TOO_LONG", format!("song spans {ticks} ticks (limit {MAX_SPAN_TICKS})")));
+    }
+    let runner = world::Runner::new(inp.physics, start_tick, SPAWN_X);
+    let width = outro_end(&runner, end_tick) + 1;
+    if width > MAX_WIDTH {
+        return Some(Diag::error("GEN_TOO_LONG", format!("level would be {width} columns wide")));
+    }
+    None
 }
 
 fn grid_height(rules: &TileRules) -> i64 {
@@ -203,6 +229,10 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
             diags
                 .push(Diag::warning("GEN_PARAM_UNUSUAL", format!("forgiveness_ms {f} is outside the usual 40 to 400")));
         }
+    }
+    if let Some(d) = too_long(inp) {
+        diags.push(d);
+        return Outcome::fail(diags);
     }
     let (plan_key, level_key) = keys(inp);
     let plan = make_plan(inp, &plan_key);

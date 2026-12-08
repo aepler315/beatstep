@@ -271,6 +271,80 @@ fn gen06_trenches_and_full_graph_agree() {
     }
 }
 
+fn try_gen(beats: &Value, structure: &Value, p: &mpe_physics::PhysicsProfile) -> mpe_core::Outcome<mpe_gen::GenOutput> {
+    let rules = TileRules::default_for(&p.id());
+    let params = GenParams::with(3, 0);
+    let pid = p.id();
+    mpe_gen::generate(&mpe_gen::GenInput {
+        beats,
+        beats_id: "sha256:00",
+        structure,
+        structure_id: "sha256:00",
+        override_id: None,
+        physics: p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+        transfer: None,
+    })
+}
+
+fn too_long(o: &mpe_core::Outcome<mpe_gen::GenOutput>) -> bool {
+    o.value.is_none() && o.diags.iter().any(|d| d.code == "GEN_TOO_LONG")
+}
+
+/// Huge beat timestamps are refused with `GEN_TOO_LONG` before any column, plan point or
+/// verification tick is allocated (and without overflowing).
+#[test]
+fn gen_too_long_refused_before_building() {
+    let p = physics();
+    let s = synth_structure(8, "A", 2, &[]);
+    for last in [1i64 << 40, i64::MAX] {
+        let mut b = synth_beats(120, 8, 1, &[]);
+        b["beats"].as_array_mut().unwrap().push(serde_json::json!(last));
+        let o = try_gen(&b, &s, &p);
+        assert!(too_long(&o), "last beat {last}: {:?}", o.diags);
+    }
+    // A runner that never moves keeps the grid narrow; the song's length is still bounded.
+    let mut still = p;
+    still.run_speed = 0;
+    let mut b = synth_beats(120, 8, 1, &[]);
+    b["beats"].as_array_mut().unwrap().push(serde_json::json!(1i64 << 40));
+    assert!(too_long(&try_gen(&b, &s, &still)));
+    // No beats: one free-play section as long as the audio.
+    let b = serde_json::json!({"schema": "mpe.beats/1", "audio": {"canonical_frames": 1i64 << 40}, "beats": []});
+    assert!(too_long(&try_gen(&b, &s, &still)));
+    // A three-hour song is not refused.
+    let b = serde_json::json!({"schema": "mpe.beats/1", "audio": {"canonical_frames": 3 * 3600 * 22050}, "beats": []});
+    for q in [p, still] {
+        let o = try_gen(&b, &s, &q);
+        assert!(o.value.is_some(), "{:?}", o.diags);
+    }
+}
+
+/// A structure from a longer analysis: the second section starts past the last beat. The plan
+/// falls back to one section over the whole song instead of indexing past the beats.
+#[test]
+fn structure_past_last_beat_falls_back() {
+    let b = synth_beats(120, 4, 1, &[]);
+    let s = serde_json::json!({
+        "schema": "mpe.structure/1",
+        "bars": [{"start_beat": 0, "meter": 4}, {"start_beat": 4, "meter": 4}],
+        "phrases": [{"start_bar": 0, "bars": 1}, {"start_bar": 1, "bars": 1}],
+        "sections": [
+            {"label": "A", "label_index": 0, "repeat_index": 0, "intensity": 500, "start_phrase": 0, "phrases": 1},
+            {"label": "B", "label_index": 1, "repeat_index": 0, "intensity": 500, "start_phrase": 1, "phrases": 1},
+        ],
+    });
+    let song = mpe_gen::plan::Song::from_beats(&b);
+    let (secs, _) = mpe_gen::plan::sections(&song, &s);
+    assert_eq!(secs.len(), 1);
+    assert_eq!((secs[0].start_beat, secs[0].end_beat), (0, 4));
+    let o = try_gen(&b, &s, &physics());
+    assert!(o.value.is_some(), "{:?}", o.diags);
+}
+
 /// The stand-in structure (until M6) gives a verified level for a song whose first downbeat
 /// is not beat 0 and whose meter changes once.
 #[test]

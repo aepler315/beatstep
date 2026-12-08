@@ -253,3 +253,78 @@ fn fp09_match_time() {
     }
     assert!(best <= 50.0, "{best:.1} ms");
 }
+
+#[test]
+fn excerpt_bounds_are_checked_on_parse() {
+    let x = selftest::fixture();
+    let (r, frames) = records(&x);
+    let onset = mpe_beat::frontend::analyze(&x).onset;
+    let ex = excerpt(&r, frames, &onset, None);
+    assert!(Print::from_artifact(&ex).is_ok());
+    // a 3-hour song is the most a print can claim (the ingest limit)
+    assert!(check_bounds(MAX_FRAMES as u64, &[(0, 517)]).is_ok());
+    let mut big = ex.clone();
+    big["frames"] = (MAX_FRAMES as u64 + 1).into();
+    assert!(Print::from_artifact(&big).is_err());
+    big["frames"] = (u32::MAX as u64 + 7).into();
+    assert!(Print::from_artifact(&big).is_err(), "no wrap to a small frame count");
+    // windows must lie inside the frames and run forwards
+    let mut w = ex.clone();
+    w["windows"][0] = serde_json::json!([frames + 10, frames + 527]);
+    assert!(Print::from_artifact(&w).is_err());
+    let mut inv = ex.clone();
+    let (a, b) = (inv["windows"][1][0].clone(), inv["windows"][1][1].clone());
+    inv["windows"][1] = serde_json::json!([b, a]);
+    assert!(Print::from_artifact(&inv).is_err());
+}
+
+#[test]
+fn reversed_or_out_of_bounds_excerpt_windows_are_rejected() {
+    let x = selftest::fixture();
+    let (r, frames) = records(&x);
+    let onset = mpe_beat::frontend::analyze(&x).onset;
+    let ex = excerpt(&r, frames, &onset, None);
+    // [2, 1] is reversed; with [0, 1] the two-byte onset excerpt has the length the old
+    // saturating check wanted, and refinement then underflowed
+    let mut bad = ex.clone();
+    bad["windows"] = serde_json::json!([[2, 1], [0, 1]]);
+    bad["onset_excerpt"] = serde_json::json!("AAA=");
+    let e = Print::from_artifact(&bad).unwrap_err();
+    assert!(e.contains("reversed"), "{e}");
+    // a window past the song's frames would index past the query's envelope
+    let mut past = ex.clone();
+    past["windows"] = serde_json::json!([[frames, frames + 1]]);
+    past["onset_excerpt"] = serde_json::json!("AAA=");
+    assert!(Print::from_artifact(&past).is_err());
+    // empty windows, as a very short song's excerpt may have, stay valid
+    let mut empty = ex;
+    empty["windows"] = serde_json::json!([[0, 0]]);
+    empty["onset_excerpt"] = serde_json::json!("");
+    assert!(Print::from_artifact(&empty).is_ok());
+}
+
+#[test]
+fn an_accepted_speed_hypothesis_beats_a_rejected_plain_match() {
+    // synthetic peaks with spread-out frequencies, so the time-only check does not fire
+    let peaks: Vec<(u32, u32)> = (0..40u32).map(|i| (20 * i, 120 + (i * 97) % 260)).collect();
+    let sp = 0.98;
+    let at_speed = landmarks_at_speed(&peaks, sp);
+    // song "sped" is the query heard at 0.98: its records sit where the hypothesis maps them
+    let sped: Vec<Record> =
+        at_speed.iter().map(|&(h, t)| (h, mpe_core::dmath::round_half_even(sp * t as f64) as u32)).collect();
+    // the query's own records hit two identical songs equally (an ambiguous plain match) with
+    // hashes no landmark can have (bit 24 and up), so they never meet "sped"
+    let plain: Vec<Record> = (0..(at_speed.len() as u32 + 20)).map(|i| ((1 << 24) + i, i)).collect();
+    let mut idx = Index::new();
+    idx.insert("twin_a", &plain, 1000);
+    idx.insert("twin_b", &plain, 1000);
+    idx.insert("sped", &sped, 1000);
+    let q = Query { peaks, records: plain.clone(), frames: 1000, onset: Vec::new(), samples: 30 * 22_050 };
+    // preconditions: the plain winner outscores the hypothesis but is rejected
+    assert!(plain.len() > sped.len() && sped.len() >= MIN_SCORE as usize, "{} {}", plain.len(), sped.len());
+    let r = idx.lookup(&q);
+    let m = r.value.unwrap();
+    assert!(m.matched, "{m:?} {:?}", r.diags);
+    assert_eq!(m.candidate.as_deref(), Some("sped"));
+    assert!((m.speed_ppm + 20_000).abs() < 5_000, "{m:?}");
+}

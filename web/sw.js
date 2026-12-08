@@ -10,6 +10,7 @@ const SHELL = [
   'src/audio.js',
   'src/chunks.js',
   'src/input.js',
+  'src/frame.js',
   'src/render.js',
   'src/calib.js',
   'src/worker.js',

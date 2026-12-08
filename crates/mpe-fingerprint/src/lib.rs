@@ -19,6 +19,10 @@ pub const ZONE_DF: u32 = 127;
 pub const FRAME_SAMPLES: i64 = 512;
 /// Onset-envelope frames per fingerprint frame.
 pub const ENV_PER_FRAME: usize = 2;
+/// Most fingerprint frames a print may claim: the 3-hour ingest limit (05 sec 2.5, with the
+/// limit's whole-second rounding) in 512-sample frames. Anything longer cannot come from an
+/// analysis, and a share that claims it would size buffers past the device's memory.
+pub const MAX_FRAMES: u32 = ((3 * 3600 + 1) * mpe_core::SR / FRAME_SAMPLES) as u32 + 1;
 /// Excerpt windows: 12 s at 15, 50 and 80 % of the song.
 pub const WINDOW_FRAMES: u32 = 517;
 pub const WINDOW_AT: [u32; 3] = [15, 50, 80];
@@ -216,20 +220,35 @@ impl Print {
             return Err("not a mpe.fingerprint/1 artifact".into());
         }
         let records = unpack(v["packed"].as_str().ok_or("packed is missing")?)?;
-        let frames = v["frames"].as_u64().ok_or("frames is missing")? as u32;
+        let frames = v["frames"].as_u64().ok_or("frames is missing")?;
         let windows: Vec<(u32, u32)> = v["windows"]
             .as_array()
             .map(|a| a.iter().filter_map(|w| Some((w[0].as_u64()? as u32, w[1].as_u64()? as u32))).collect())
             .unwrap_or_default();
+        check_bounds(frames, &windows)?;
+        let frames = frames as u32;
         let onset = match v["onset_excerpt"].as_str() {
             Some(s) => STANDARD.decode(s.as_bytes()).map_err(|_| "onset_excerpt is not valid base64".to_string())?,
             None => Vec::new(),
         };
-        let want: usize = windows.iter().map(|&(a, b)| (b.saturating_sub(a)) as usize * ENV_PER_FRAME).sum();
-        if !onset.is_empty() && onset.len() != want {
+        // in u64: the product could overflow a 32-bit usize (wasm32)
+        let want: u64 = windows.iter().map(|&(a, b)| (b - a) as u64 * ENV_PER_FRAME as u64).sum();
+        if !onset.is_empty() && onset.len() as u64 != want {
             return Err(format!("onset_excerpt holds {} frames, the windows need {want}", onset.len()));
         }
         Ok(Print { id: v["id"].as_str().unwrap_or("").to_string(), frames, records, windows, onset })
+    }
+}
+
+/// `frames` within `MAX_FRAMES` and every window `[start, end)` inside `0..=frames`: the
+/// bounds that buffers sized from a print rely on (a tampered share can claim anything).
+pub fn check_bounds(frames: u64, windows: &[(u32, u32)]) -> Result<(), String> {
+    if frames > MAX_FRAMES as u64 {
+        return Err(format!("frames is {frames}, more than a 3-hour song ({MAX_FRAMES})"));
+    }
+    match windows.iter().find(|&&(a, b)| a > b || b as u64 > frames) {
+        Some(&(a, b)) => Err(format!("window [{a}, {b}) is reversed or not inside the {frames} frames")),
+        None => Ok(()),
     }
 }
 
@@ -717,19 +736,22 @@ impl Index {
         };
         let (mut scored, mut hits) = self.score(&q.records, 1.0);
         let mut a0 = 1.0;
-        if !ok(&scored, &self.counts, q.records.len()) {
+        let mut accepted = ok(&scored, &self.counts, q.records.len());
+        if !accepted {
             for &sp in &SPEED_GRID {
                 let r = landmarks_at_speed(&q.peaks, sp);
                 let (s2, h2) = self.score(&r, sp);
-                let better = match (s2.first(), scored.first()) {
-                    (Some(a), Some(b)) => a.0 > b.0,
-                    (Some(_), None) => true,
-                    _ => false,
-                };
-                if better && ok(&s2, &self.counts, r.len()) {
+                if !ok(&s2, &self.counts, r.len()) {
+                    continue;
+                }
+                // an accepted hypothesis replaces the rejected plain result whatever its raw
+                // score; among accepted ones the higher score wins
+                let better = !accepted || s2.first().map(|a| a.0) > scored.first().map(|b| b.0);
+                if better {
                     scored = s2;
                     hits = h2;
                     a0 = sp;
+                    accepted = true;
                 }
             }
         }

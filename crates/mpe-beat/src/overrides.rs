@@ -29,20 +29,28 @@ impl Grid {
 fn tempo_double(g: &mut Grid) {
     let n = g.beats.len();
     let (mut b, mut c, mut t) = (Vec::with_capacity(2 * n), Vec::new(), Vec::new());
+    // `pos[i]` = index of old beat `i` in the new grid, for remapping downbeats.
+    let mut pos = Vec::with_capacity(n);
     for i in 0..n {
+        pos.push(b.len() as i64);
         b.push(g.beats[i]);
         c.push(g.conf.get(i).copied().unwrap_or(0));
         t.push(g.inten.get(i).copied().unwrap_or(0));
         if i + 1 < n {
-            b.push((g.beats[i] + g.beats[i + 1]).div_euclid(2));
-            c.push(g.conf.get(i).copied().unwrap_or(0));
-            t.push(g.inten.get(i).copied().unwrap_or(0));
+            // Only insert a midpoint strictly between its neighbours, so beats stay strictly
+            // increasing when two beats are 1 sample apart (SPEC-NOTES).
+            let m = (g.beats[i] + g.beats[i + 1]).div_euclid(2);
+            if m > g.beats[i] && m < g.beats[i + 1] {
+                b.push(m);
+                c.push(g.conf.get(i).copied().unwrap_or(0));
+                t.push(g.inten.get(i).copied().unwrap_or(0));
+            }
         }
     }
     g.beats = b;
     g.conf = c;
     g.inten = t;
-    g.down = g.down.iter().map(|d| d * 2).collect();
+    g.down = g.down.iter().filter_map(|&d| usize::try_from(d).ok().and_then(|d| pos.get(d).copied())).collect();
     g.norm_down();
 }
 

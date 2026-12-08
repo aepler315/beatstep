@@ -93,10 +93,11 @@ impl Song {
         let mut free_regions = pairs(&b["free_regions"]);
         free_regions.sort();
         let frames = b["audio"]["canonical_frames"].as_i64().unwrap_or(0);
+        // Saturating: imported artifacts may carry any i64; `generate` refuses such spans.
         let end_sample = if n >= 2 {
-            beats[n - 1] + (beats[n - 1] - beats[n - 2])
+            beats[n - 1].saturating_add(beats[n - 1].saturating_sub(beats[n - 2]))
         } else if n == 1 {
-            beats[0] + SR / 2
+            beats[0].saturating_add(SR / 2)
         } else {
             frames.max(SR)
         };
@@ -255,6 +256,10 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
             if i > 0 && out[i].start_beat <= out[i - 1].start_beat {
                 ok = false;
             }
+        }
+        // A section at or past the last beat (a structure from a longer analysis) has no beats.
+        if out.last().is_some_and(|s| s.start_beat >= n) {
+            ok = false;
         }
     }
     if !ok || out.is_empty() {
@@ -560,14 +565,19 @@ fn draw(rng: &mut Pcg32, w: &[u32; 6]) -> (Verb, Class) {
     (v, c)
 }
 
+/// `(start_tick, end_tick)` of the level (10 sec 4.3).
+pub fn span(song: &Song) -> (i64, i64) {
+    let start_tick = if song.n() > 0 { (song.ticks[0] - TICK_HZ).max(0) } else { 0 };
+    (start_tick, sample_to_tick(song.end_sample))
+}
+
 /// Build the plan.
 pub fn plan(inp: &PlanInputs) -> Plan {
     let song = inp.song;
     let (sections, bars) = sections(song, inp.structure);
     let r = TICK_HZ;
     let min_spacing = ceil_div(r * 1000, inp.diff.rate_milli.max(1)).max(inp.min_flight + 2);
-    let start_tick = if song.n() > 0 { (song.ticks[0] - r).max(0) } else { 0 };
-    let end_tick = sample_to_tick(song.end_sample);
+    let (start_tick, end_tick) = span(song);
     let mut grid_ticks = Vec::new();
     let mut chosen: Vec<(Point, usize)> = Vec::new();
     let mut phrase_base = 0;

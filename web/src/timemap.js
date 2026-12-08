@@ -43,8 +43,13 @@ export function alignAudio(song, offsetSamples) {
 }
 
 // Resamples `song` onto the bundle's timeline: a shift for an offset map, linear
-// interpolation through the map otherwise. The result keeps `song.rate`.
+// interpolation through the map otherwise. The result keeps `song.rate`. A map is always
+// computed against the decoded file, so every call starts again from the PCM the song had
+// before its first warp (kept in `song.source`); an identity map restores it.
 export function warpAudio(song, map) {
+  if (!song.source) song.source = { pcm: song.pcm, frames: song.frames };
+  song.pcm = song.source.pcm;
+  song.frames = song.source.frames;
   if (map.kind === 'identity') return;
   if (map.kind === 'offset') {
     alignAudio(song, map.offset_samples);

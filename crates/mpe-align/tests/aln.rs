@@ -283,3 +283,18 @@ fn aln02_nonlinear_drift() {
         assert!(p95(e) <= 10.0);
     }
 }
+
+/// `refine_on_excerpt` sizes its envelope buffer from the print's frame count; a print built
+/// by hand with a frame count no song has comes back unrefined instead of allocating it.
+#[test]
+fn refine_on_excerpt_refuses_out_of_bounds_prints() {
+    let x = mpe_songgen::render(1, "IVCO").pcm;
+    let q = mpe_fingerprint::Query::new(&x[..x.len().min(10 * 22_050)], None);
+    for (frames, windows) in [(u32::MAX, vec![(0, 517), (600, 1_117)]), (2_000, vec![(1_500, 2_017), (0, 517)])] {
+        let onset = vec![1u8; windows.iter().map(|&(a, b): &(u32, u32)| (b - a) as usize * 2).sum()];
+        let p = mpe_fingerprint::Print { frames, windows, onset, ..Default::default() };
+        let r = refine_on_excerpt(&p, &q, 1.02, 0.0);
+        assert!(r.diags.iter().any(|d| d.code == "ALN_WEAK"), "{frames}: {:?}", r.diags);
+        assert_eq!(r.value.unwrap(), ExcerptFit { a: 1.02, c: 0.0, anchors: Vec::new() });
+    }
+}

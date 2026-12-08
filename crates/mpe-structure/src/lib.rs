@@ -26,7 +26,9 @@ fn ints(v: &Value) -> Vec<i64> {
 /// downbeat are the pickup and belong to no bar. A span longer than 16 beats is cut into bars
 /// of the previous meter (4 at the start). With no downbeats, bars of 4 from beat 0.
 pub fn bars_from(n: usize, downbeats: &[i64]) -> (Vec<(usize, usize)>, bool) {
-    let mut d: Vec<usize> = downbeats.iter().filter(|&&x| x >= 0 && (x as usize) < n).map(|&x| x as usize).collect();
+    // checked conversion: `x as usize` would wrap on 32-bit targets (wasm32) and keep an index
+    // that 64-bit targets drop (spec 04)
+    let mut d: Vec<usize> = downbeats.iter().filter_map(|&x| usize::try_from(x).ok()).filter(|&x| x < n).collect();
     d.sort();
     d.dedup();
     let none = d.is_empty() && n > 0;
@@ -110,9 +112,9 @@ pub fn apply_ops(m: &mut Model, ops: &[Value], diags: &mut Diagnostics) {
         let ok = match op["op"].as_str() {
             Some("move_section_boundary") => move_boundary(m, op["section"].as_u64(), op["bars"].as_i64()),
             Some("relabel") => relabel(m, op["section"].as_u64(), op["label"].as_str()),
-            Some("set_free_play") => match (op["section"].as_u64(), op["value"].as_bool()) {
-                (Some(s), Some(v)) if (s as usize) < m.sections.len() => {
-                    m.sections[s as usize].3 = Some(v);
+            Some("set_free_play") => match (section_index(m, op["section"].as_u64()), op["value"].as_bool()) {
+                (Some(s), Some(v)) => {
+                    m.sections[s].3 = Some(v);
                     true
                 }
                 _ => false,
@@ -128,10 +130,16 @@ pub fn apply_ops(m: &mut Model, ops: &[Value], diags: &mut Diagnostics) {
     }
 }
 
+/// The index of an existing section, compared before any cast: `s as usize` would wrap on
+/// 32-bit targets (wasm32), so 4294967296 would name section 0 there and no section on 64-bit
+/// ones (spec 04).
+fn section_index(m: &Model, section: Option<u64>) -> Option<usize> {
+    section.and_then(|s| usize::try_from(s).ok()).filter(|&s| s < m.sections.len())
+}
+
 fn move_boundary(m: &mut Model, section: Option<u64>, bars: Option<i64>) -> bool {
-    let (Some(s), Some(delta)) = (section, bars) else { return false };
-    let s = s as usize;
-    if s == 0 || s >= m.sections.len() {
+    let (Some(s), Some(delta)) = (section_index(m, section), bars) else { return false };
+    if s == 0 {
         return false;
     }
     if delta == 0 {
@@ -148,7 +156,8 @@ fn move_boundary(m: &mut Model, section: Option<u64>, bars: Option<i64>) -> bool
     if lens.is_empty() {
         return false;
     }
-    let want = delta.unsigned_abs() as usize;
+    // saturate rather than wrap on 32-bit targets: any length past the song picks the same count
+    let want = usize::try_from(delta.unsigned_abs()).unwrap_or(usize::MAX);
     let mut best = (want, 0usize); // (distance, count)
     let mut acc = 0;
     for (c, l) in lens.iter().enumerate() {
@@ -172,9 +181,8 @@ fn move_boundary(m: &mut Model, section: Option<u64>, bars: Option<i64>) -> bool
 }
 
 fn relabel(m: &mut Model, section: Option<u64>, label: Option<&str>) -> bool {
-    let (Some(s), Some(l)) = (section, label) else { return false };
-    let s = s as usize;
-    if s >= m.sections.len() || l.is_empty() || l.len() > 2 || !l.bytes().all(|b| b.is_ascii_uppercase()) {
+    let (Some(s), Some(l)) = (section_index(m, section), label) else { return false };
+    if l.is_empty() || l.len() > 2 || !l.bytes().all(|b| b.is_ascii_uppercase()) {
         return false;
     }
     // the cluster that currently carries `label`, else a new one
@@ -378,4 +386,57 @@ pub fn check(art: &Value) -> Result<(), String> {
         return Err("sections do not cover the phrases".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> Model {
+        // 6 phrases of 4 bars in 3 sections of 2, 3 and 1 phrases
+        Model {
+            bars: (0..24).map(|b| (4 * b, 4)).collect(),
+            phrases: (0..6).map(|p| (4 * p, 4)).collect(),
+            sections: vec![(0, 2, 0, None), (2, 3, 1, None), (5, 1, 0, None)],
+            evidence: vec![0.0; 24],
+            sigma: vec![vec![1.0; 3]; 3],
+        }
+    }
+
+    #[test]
+    fn section_indexes_past_u32_are_skipped_on_every_target() {
+        // 2^32 and 2^32 + 1 wrap to sections 0 and 1 if cast to a 32-bit usize (wasm32)
+        for s in [1u64 << 32, (1u64 << 32) + 1, u64::MAX] {
+            let mut m = model();
+            let before = m.sections.clone();
+            let ops = [
+                json!({"op": "set_free_play", "section": s, "value": true}),
+                json!({"op": "move_section_boundary", "section": s, "bars": 4}),
+                json!({"op": "relabel", "section": s, "label": "C"}),
+            ];
+            let mut diags = Diagnostics::new();
+            apply_ops(&mut m, &ops, &mut diags);
+            assert_eq!(m.sections, before, "section {s}");
+            assert_eq!(diags.iter().filter(|d| d.code == "OVR_SKIPPED").count(), 3, "section {s}: {diags:?}");
+        }
+    }
+
+    #[test]
+    fn huge_boundary_moves_and_downbeats_do_not_wrap() {
+        // a move of 2^32 + 4 bars moves as far as it can (2 phrases), not 4 bars (1 phrase) after wrapping
+        let mut m = model();
+        let mut diags = Diagnostics::new();
+        apply_ops(
+            &mut m,
+            &[json!({"op": "move_section_boundary", "section": 1, "bars": (1i64 << 32) + 4})],
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut far = model();
+        apply_ops(&mut far, &[json!({"op": "move_section_boundary", "section": 1, "bars": 1000})], &mut diags);
+        assert_eq!(m.sections, far.sections);
+        assert_eq!(m.sections[1], (4, 1, 1, None));
+        // a downbeat at 2^32 + 4 is past the beats, not beat 4
+        assert_eq!(bars_from(12, &[0, (1i64 << 32) + 4]), bars_from(12, &[0]));
+    }
 }

@@ -162,8 +162,12 @@ pub fn analyze_beats_with(a: &CanonicalAudio, p: &BeatParams, model: Option<&nn:
     let mut conf: Vec<u16> = Vec::new();
     let mut dropped: Vec<(i64, i64)> = Vec::new();
     let mut flux_frames: Vec<usize> = Vec::new();
+    // 05 sec 2.5: a silent file (peak below -90 dBFS, `ING_SILENT`) gets no beats, so the whole
+    // file becomes a free region. The onset envelope is self-normalized, so check the absolute peak.
+    // The neural tier is skipped too, so both tiers give the same free play.
+    let silent = mpe_ingest::is_silent(&a.pcm);
     let mut nn_feat: Option<Vec<f64>> = None;
-    if let Some(m) = model {
+    if let Some(m) = model.filter(|_| !silent) {
         let act = nn::activations(m, &a.pcm);
         let nb = nn::beats_from(&act);
         beats = nb.beats;
@@ -176,7 +180,7 @@ pub fn analyze_beats_with(a: &CanonicalAudio, p: &BeatParams, model: Option<&nn:
             tempo.candidates = vec![(tempo.period, 1000)];
             tempo.ambiguity = 0;
         }
-    } else if tempo.has_energy && !o.is_empty() {
+    } else if tempo.has_energy && !o.is_empty() && !silent {
         let mut tr = track_beats(o, &a.pcm, &tempo.local, tempo.period);
         if track::should_halve(o, &f.bf, &tr.kept, tempo.period) {
             tempo.period /= 2.0;
