@@ -14,6 +14,47 @@ export function unrle(s) {
   return out;
 }
 
+/**
+ * Decodes a level's collision grid (03 sec 5: `(code, run)` LEB128 pairs in base64) into its
+ * cells, row-major from the bottom row. Returns null for a grid that does not decode to
+ * `width × height` cells of codes 0..3.
+ */
+export function gridCells(grid) {
+  let bin;
+  try {
+    bin = atob(grid.rle);
+  } catch {
+    return null;
+  }
+  const total = grid.width * grid.height;
+  const out = new Uint8Array(total);
+  let pos = 0;
+  const leb = () => {
+    let v = 0;
+    for (let shift = 0; shift <= 28; shift += 7) {
+      if (pos >= bin.length) return -1;
+      const b = bin.charCodeAt(pos++);
+      v += (b & 0x7f) * 2 ** shift;
+      if (!(b & 0x80)) return v;
+    }
+    return -1;
+  };
+  let n = 0;
+  while (pos < bin.length) {
+    const code = leb();
+    const run = leb();
+    if (code < 0 || code > 3 || run < 1 || n + run > total) return null;
+    out.fill(code, n, n + run);
+    n += run;
+  }
+  return n === total ? out : null;
+}
+
+/** Collision codes (03 sec 5) drawn as plain shapes when there is no tileset. */
+const SOLID = 1;
+const ONE_WAY = 2;
+const HAZARD = 3;
+
 async function bitmap(rgba, w, h) {
   if (!rgba.length || !w || !h) return null;
   const img = new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength), w, h);
@@ -62,14 +103,11 @@ export class Renderer {
     this.level = level;
     this.skin = skin;
     this.physics = physics;
-    this.collision = skin ? unrle(skin.collision) : null;
+    // Without a skin (no tileset), terrain is drawn as plain shapes straight from the level's
+    // collision grid, one shape per collision code.
+    this.collision = skin ? unrle(skin.collision) : gridCells(level.grid);
     this.decor = skin ? unrle(skin.decor) : null;
     this.palette = skin ? skin.palette : [];
-    if (!skin) {
-      // Plain shapes straight from the level grid (rle of code*run in base64 is decoded by the
-      // engine; the skin is the usual source, so this path only marks the goal and player).
-      this.collision = null;
-    }
   }
 
   frameOf(key, beat, songS) {
@@ -137,6 +175,10 @@ export class Renderer {
         for (let col = c0; col < c1; col++) {
           const v = cells[row * width + col];
           if (!v) continue;
+          if (!sk) {
+            this.plainCell(v, sx(col), y, px);
+            continue;
+          }
           const key = this.palette[v];
           const fr = key && this.frameOf(key, beat, songUs / 1e6);
           if (fr && fr.atlas) {
@@ -175,6 +217,26 @@ export class Renderer {
     if (opts.fade) {
       g.fillStyle = `rgba(0,0,0,${Math.min(1, opts.fade)})`;
       g.fillRect(0, 0, w, h);
+    }
+  }
+
+  /** A collision cell without a tileset: solid block, one-way ledge or hazard spikes. */
+  plainCell(code, x, y, px) {
+    const g = this.g;
+    if (code === SOLID) {
+      g.fillStyle = '#7a8bb5';
+      g.fillRect(x, y, px, px);
+    } else if (code === ONE_WAY) {
+      g.fillStyle = '#9fb0d8';
+      g.fillRect(x, y, px, px * 0.25);
+    } else if (code === HAZARD) {
+      g.fillStyle = '#e05555';
+      g.beginPath();
+      g.moveTo(x, y + px);
+      g.lineTo(x + px / 2, y + px * 0.3);
+      g.lineTo(x + px, y + px);
+      g.closePath();
+      g.fill();
     }
   }
 
