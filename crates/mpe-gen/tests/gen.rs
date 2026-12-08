@@ -786,7 +786,14 @@ fn group_break_holds_after_displacement() {
             for d in 1..=5u8 {
                 let diff = mpe_gen::difficulty(d);
                 let shape = Shape::unbound(&diff);
-                let pl = plan(&PlanInputs { song: &song, structure: &s, diff, plan_key: "sha256:00", shape });
+                let pl = plan(&PlanInputs {
+                    song: &song,
+                    structure: &s,
+                    diff,
+                    plan_key: "sha256:00",
+                    shape,
+                    transfer: None,
+                });
                 for w in pl.actions.windows(2) {
                     let (q, p) = (w[0].p, w[1].p);
                     let need =
