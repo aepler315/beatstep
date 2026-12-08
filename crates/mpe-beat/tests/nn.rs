@@ -262,3 +262,30 @@ fn rotary_table_must_match_the_head_size() {
     assert!(rope(hd / 2 - 1).is_err());
     assert!(rope(hd / 2 + 1).is_err());
 }
+
+/// A weights file with a NaN or an infinity parses no further: inference turned a NaN bias into
+/// NaN logits, which `peaks` kept, so the result was a 50 Hz beat grid instead of a refusal and
+/// the classic fallback (BEAT-11, 04 on NaN).
+#[test]
+fn non_finite_weights_are_refused_when_loading() {
+    let bytes = weights::random("tiny", TINY, 5);
+    let w = weights::Weights::parse(&bytes).unwrap();
+    let target = "task_heads.beat_downbeat_lin.bias";
+    assert!(w.tensors.contains_key(target));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| {
+                let mut d = t.data.clone();
+                if n == target {
+                    d[0] = bad;
+                }
+                (n.clone(), t.shape.clone(), d)
+            })
+            .collect();
+        let file = weights::Weights::write("non-finite", w.header["hparams"].clone(), &tensors);
+        let e = weights::Weights::parse(&file).err().unwrap_or_else(|| panic!("{bad} loaded"));
+        assert!(e.contains(target) && e.contains("finite"), "{e}");
+    }
+}

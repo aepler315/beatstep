@@ -67,9 +67,14 @@ impl Weights {
             if off.checked_add(len).is_none_or(|e| e > n_vals) {
                 return Err(format!("tensor {name} runs past the end of the file"));
             }
-            let vals = (off..off + len)
+            let vals: Vec<f32> = (off..off + len)
                 .map(|i| f32::from_le_bytes([data[4 * i], data[4 * i + 1], data[4 * i + 2], data[4 * i + 3]]))
                 .collect();
+            // a NaN or infinity would run through inference and come out as a beat grid
+            // (`peaks` keeps NaN logits) instead of a refusal and the classic fallback
+            if let Some(i) = vals.iter().position(|v| !v.is_finite()) {
+                return Err(format!("tensor {name} holds a value that is not a finite number (index {i})"));
+            }
             tensors.insert(name, Tensor { shape, data: vals });
         }
         Ok(Weights {

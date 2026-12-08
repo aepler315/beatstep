@@ -234,6 +234,9 @@ def convert(src, dst, do_pin):
     except CheckpointError as e:
         raise SystemExit(f"{src}: {e}") from None
     t = model_tensors(ckpt)
+    bad = [n for n, v in t.items() if not np.isfinite(v).all()]
+    if bad:
+        raise SystemExit(f"{src}: tensor {bad[0]} holds a value that is not a finite number")
     data = write_mpnn(Path(src).stem, plain_hparams(ckpt), t)
     Path(dst).write_bytes(data)
     sha = hashlib.sha256(data).hexdigest()
