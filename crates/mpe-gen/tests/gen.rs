@@ -441,6 +441,9 @@ fn runner_matches_physics_for_slow_acceleration() {
             step(&mut b, &q, &Floor, Input::right(false));
             assert_eq!(r.x(t), b.x, "run_speed {run_speed}, accel {accel}, tick {t}");
         }
+    }
+}
+
 /// The stand-in structure (until M6) gives a verified level for a song whose first downbeat
 /// is not beat 0 and whose meter changes once.
 #[test]
