@@ -89,6 +89,13 @@ impl Level {
         let mut actions = Vec::new();
         for a in v["actions"].as_array().unwrap_or(&empty) {
             let jump = a["kind"].as_str() == Some("jump");
+            // The grid search walks every subdivision of a beat, so an imported 10^9 would hang
+            // scoring: only the schema's 1 to 4 are taken (SPEC-NOTES 57i).
+            if let Some(sub) = a.get("subdivision") {
+                if !sub.as_i64().is_some_and(|d| (1..=4).contains(&d)) {
+                    return Err(format!("level: action subdivision {sub} is not 1 to 4"));
+                }
+            }
             let section =
                 usize::try_from(int(a, "section")?).map_err(|_| "level: action section is out of range".to_string())?;
             let free = section_free.get(section).copied().unwrap_or(false) || a.get("subdivision").is_none();
