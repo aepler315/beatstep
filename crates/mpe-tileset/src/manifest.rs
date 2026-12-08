@@ -238,12 +238,18 @@ pub fn feel(p: &PhysicsProfile) -> Value {
     let mut t = JumpTable::new(p, 8);
     let full = t.full_hold;
     let apex = t.apex(full);
-    let air = t.landing(full, 0).unwrap_or(0) as i64;
+    let air = i128::from(t.landing(full, 0).unwrap_or(0));
     json!({
-        "jump_height_milli_tiles": apex * 1000 / U,
-        "jump_distance_milli_tiles": air * p.run_speed as i64 * 1000 / U,
-        "air_time_ms": air * 1000 / mpe_core::TICK_HZ,
+        "jump_height_milli_tiles": milli(i128::from(apex), U),
+        "jump_distance_milli_tiles": milli(air * i128::from(p.run_speed), U),
+        "air_time_ms": milli(air, mpe_core::TICK_HZ),
     })
+}
+
+/// `num × 1000 / den` in i128, saturated to i64: an accepted physics block can be airborne for
+/// hundreds of millions of ticks at the capped run speed, past i64 before the division (SPEC-NOTES).
+fn milli(num: i128, den: i64) -> i64 {
+    (num * 1000 / i128::from(den)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 /// Nesting depth of a JSON text, without parsing it.

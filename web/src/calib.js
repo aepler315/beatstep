@@ -1,7 +1,7 @@
 // Tap test (12 sec 5): 16 clicks at 600 ms; the player taps along; the median offset
 // (after outliers are dropped) becomes the audio offset.
 import { tap_clicks, tap_offset } from '../pkg/mpe_wasm.js';
-import { ctxUsAt } from './audio.js';
+import { ctxUsAt, outputLatencyUs } from './audio.js';
 
 /**
  * Plays the clicks and collects taps (Space, a key or a touch). Resolves to
@@ -23,11 +23,13 @@ export function runTapTest(ctx, onTap = () => {}) {
       o.stop(c / 1e6 + 0.06);
     }
     // Taps are what the player heard: compare them with when the clicks left the speakers.
-    const lat = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1e6;
+    // ctxUsAt gives the scheduling clock the clicks were placed on; subtracting the reported
+    // latency once gives when they reached the speakers (12 sec 1).
+    const lat = outputLatencyUs(ctx);
     const taps = [];
     const tap = (e) => {
       if (e.type === 'keydown' && (e.repeat || e.code === 'Escape')) return;
-      taps.push(Math.round(ctxUsAt(ctx, e.timeStamp) - lat));
+      taps.push(Math.round(ctxUsAt(ctx, e.timeStamp, lat) - lat));
       onTap(taps.length);
     };
     window.addEventListener('keydown', tap);
