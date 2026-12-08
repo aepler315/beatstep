@@ -2,6 +2,7 @@
 
 mod fuzz;
 mod gen;
+mod tiles;
 
 use mpe_core::selftest;
 use serde_json::Value;
@@ -19,6 +20,13 @@ commands:
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
   fuzz-ingest <seconds> <seed> <out dir> <files...>
                                           mutate the files and fuzz the decoder (ING-08)
+  fuzz-tileset <seconds> <seed> <out dir> <pngs...>
+                                          mutate PNGs and fuzz them through the tileset loader (TS-09)
+  fuzz-tileset-package <seconds> <seed> <out dir> <packages...>
+                                          mutate whole .mptiles packages through the loader
+  pack-tileset <dir> <out.mptiles>        package a tileset folder (deterministic)
+  tileset <file.mptiles>                  load a tileset and print its report (spec 11)
+  skin <level.json> <file.mptiles> [out]  skin a generated level with a tileset (10 sec 10)
   gen <beats> <structure> <physics> <difficulty> <salt> [out.json]
                                           generate and verify a level (spec 10)
   gen-sweep <fixtures dir> <salts>        generation sweep over fixture and synthetic songs (GEN-05)
@@ -54,16 +62,26 @@ fn main() -> ExitCode {
             }),
             None => Err("ingest needs an audio file".into()),
         },
-        Some("fuzz-ingest") if args.len() >= 5 => match (args[1].parse(), args[2].parse()) {
-            (Ok(seconds), Ok(seed)) => fuzz::run(fuzz::Config {
-                seconds,
-                seed,
-                out_dir: PathBuf::from(&args[3]),
-                seeds: args[4..].iter().map(PathBuf::from).collect(),
-            }),
-            _ => Err("fuzz-ingest needs whole numbers for seconds and seed".into()),
-        },
+        Some(cmd @ ("fuzz-ingest" | "fuzz-tileset" | "fuzz-tileset-package")) if args.len() >= 5 => {
+            match (args[1].parse(), args[2].parse()) {
+                (Ok(seconds), Ok(seed)) => fuzz::run(fuzz::Config {
+                    target: match cmd {
+                        "fuzz-ingest" => fuzz::Target::Ingest,
+                        "fuzz-tileset" => fuzz::Target::TilesetPng,
+                        _ => fuzz::Target::TilesetPackage,
+                    },
+                    seconds,
+                    seed,
+                    out_dir: PathBuf::from(&args[3]),
+                    seeds: args[4..].iter().map(PathBuf::from).collect(),
+                }),
+                _ => Err(format!("{cmd} needs whole numbers for seconds and seed")),
+            }
+        }
         Some("gen") => gen::cmd_gen(&args),
+        Some("pack-tileset") => tiles::cmd_pack(&args),
+        Some("tileset") => tiles::cmd_tileset(&args),
+        Some("skin") => tiles::cmd_skin(&args),
         Some("gen-sweep") => gen::cmd_gen_sweep(&args),
         Some("id") => {
             one_json(&args).and_then(|v| mpe_core::content_id(&v).map_err(|e| e.to_string())).map(|s| println!("{s}"))
@@ -144,6 +162,7 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
     let base = manifest.parent().unwrap_or(Path::new("."));
     let mut fixtures = Vec::new();
     let mut audio = Vec::new();
+    let mut tilesets = Vec::new();
     for item in m["items"].as_array().ok_or("manifest needs an 'items' array")? {
         let id = item["id"].as_str().ok_or("item needs an 'id'")?;
         let path = item["path"].as_str().ok_or("item needs a 'path'")?;
@@ -165,6 +184,17 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
                 }
                 audio.push((id.to_string(), bytes));
             }
+            Some("tileset") => {
+                let full = base.join(path);
+                let bytes = std::fs::read(&full).map_err(|e| format!("{}: {e}", full.display()))?;
+                if let Some(want) = item["sha256"].as_str() {
+                    let got = mpe_core::sha256_hex(&bytes);
+                    if got != want {
+                        return Err(format!("{}: sha256 {got}, manifest says {want}", full.display()));
+                    }
+                }
+                tilesets.push((id.to_string(), bytes));
+            }
             other => return Err(format!("item {id}: unsupported kind {other:?}")),
         }
     }
@@ -175,6 +205,11 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
     }
     for (id, bytes) in &audio {
         for line in mpe_beat::selftest::audio_lines(id, bytes) {
+            println!("{line}");
+        }
+    }
+    for (id, bytes) in &tilesets {
+        for line in mpe_tileset::selftest::tileset_lines(id, bytes, &fixtures) {
             println!("{line}");
         }
     }

@@ -1,0 +1,593 @@
+//! TS-01..10 (spec 15) for the tileset crate.
+
+use mpe_core::grid::{Grid, ONE_WAY, SOLID};
+use mpe_core::Level3;
+use mpe_tileset::autotile::{mask, masks, Mode};
+use mpe_tileset::image::{encode, Image};
+use mpe_tileset::{load, load_expecting, skin, zip};
+use serde_json::{json, Value};
+
+fn atlas(w: u32, h: u32) -> Vec<u8> {
+    let rgba = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, 90, 255]).collect();
+    encode(&Image { width: w, height: h, rgba })
+}
+
+fn minimal() -> Value {
+    serde_json::from_str(
+        r#"{
+  "schema": "mpe.tileset/1",
+  "id": "grassland",
+  "name": "Grassland",
+  "license": "CC0-1.0",
+  "tile_px": 16,
+  "atlases": [{"file": "atlas.png"}],
+  "tiles": [
+    {"key": "ground", "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16], "autotile": "ground"},
+    {"key": "spikes", "role": "hazard", "atlas": 0, "rect": [16, 0, 16, 16]},
+    {"key": "player", "role": "player", "atlas": 0, "frames": [[0,16,16,24],[16,16,16,24]], "anim": "beat"}
+  ],
+  "physics": {"schema": "mpe.physics-spec/1", "run_speed_tps": "8", "ground_accel_tps2": "120",
+              "ground_decel_tps2": "160", "air_accel_tps2": "60", "gravity_up_tps2": "48",
+              "gravity_down_tps2": "72", "gravity_release_mult": "3", "jump_height_tiles": "3.5",
+              "max_fall_tps": "20", "coyote_ms": "80", "jump_buffer_ms": "100",
+              "hitbox_w_tiles": "0.75", "hitbox_h_tiles": "1.5", "air_jumps": 0}
+}"#,
+    )
+    .unwrap()
+}
+
+fn package(m: &Value, extra: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mj = serde_json::to_vec(m).unwrap();
+    let png = atlas(64, 64);
+    let mut e: Vec<(&str, &[u8])> = vec![("tileset.json", &mj), ("atlas.png", &png)];
+    for (n, b) in extra {
+        e.push((n, b));
+    }
+    zip::write(&e, true)
+}
+
+fn codes(d: &[mpe_core::Diag], level: Level3) -> Vec<String> {
+    d.iter().filter(|x| x.level == level).map(|x| x.code.clone()).collect()
+}
+
+fn default_pkg() -> Vec<u8> {
+    std::fs::read(format!("{}/../../assets/tilesets/default.mptiles", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+#[test]
+fn ts01_minimal_example_loads_clean() {
+    let r = load(&package(&minimal(), &[]));
+    let ts = r.value.expect("loads");
+    // The spec's example has no oneway, goal, checkpoint or collectible tile; the default art
+    // fills those roles, which is info only.
+    let warn: Vec<String> = r.diags.iter().filter(|d| d.level != Level3::Info).map(|d| d.message.clone()).collect();
+    assert!(warn.is_empty(), "{warn:?}");
+    assert_eq!(ts.tiles.len(), 3);
+    assert_eq!(ts.physics_id, mpe_physics::default_profile().id());
+    // A complete tileset has no diagnostics but the info about its physics.
+    let d = load(&default_pkg());
+    assert!(d.value.is_some());
+    assert!(d.diags.iter().all(|x| x.level == Level3::Info), "{:?}", d.diags);
+}
+
+#[test]
+fn ts02_ids() {
+    let a = minimal();
+    let mut b = minimal();
+    b["physics"]["run_speed_tps"] = json!("8.0");
+    let ta = load(&package(&a, &[])).value.unwrap();
+    let tb = load(&package(&b, &[])).value.unwrap();
+    assert_eq!(ta.physics_id, tb.physics_id);
+    assert_eq!(ta.rules_id, tb.rules_id);
+    assert_ne!(ta.package_sha256, tb.package_sha256);
+    let mut c = minimal();
+    c["generation"] = json!({"max_drop_tiles": 6});
+    let tc = load(&package(&c, &[])).value.unwrap();
+    assert_eq!(ta.physics_id, tc.physics_id);
+    assert_ne!(ta.rules_id, tc.rules_id);
+    let mut d = minimal();
+    d["physics"]["run_speed_tps"] = json!("9");
+    let td = load(&package(&d, &[])).value.unwrap();
+    assert_ne!(ta.physics_id, td.physics_id);
+    assert_ne!(ta.rules_id, td.rules_id);
+    // Art does not change either id.
+    let mut e = minimal();
+    e["name"] = json!("Other art");
+    e["tiles"][0]["rect"] = json!([16, 16, 16, 16]);
+    let te = load(&package(&e, &[])).value.unwrap();
+    assert_eq!((ta.physics_id.clone(), ta.rules_id.clone()), (te.physics_id, te.rules_id));
+}
+
+#[track_caller]
+fn err_code(bytes: &[u8]) -> String {
+    let r = load(bytes);
+    assert!(r.value.is_none(), "should be rejected: {:?}", r.diags);
+    let e = codes(&r.diags, Level3::Error);
+    assert_eq!(e.len(), 1, "{:?}", r.diags);
+    e[0].clone()
+}
+
+#[test]
+fn ts03_resource_caps() {
+    // Package size: just over 64 MB is rejected before anything is read.
+    let big = vec![b'P'; zip::MAX_PACKAGE + 1];
+    assert_eq!(err_code(&big), "TS_TOO_LARGE");
+    // Entries: 4096 load, 4097 do not.
+    let mj = serde_json::to_vec(&minimal()).unwrap();
+    let png = atlas(64, 64);
+    for (n, ok) in [(4096usize, true), (4097, false)] {
+        let names: Vec<String> = (0..n - 2).map(|i| format!("x/{i}.txt")).collect();
+        let mut e: Vec<(&str, &[u8])> = vec![("tileset.json", &mj), ("atlas.png", &png)];
+        e.extend(names.iter().map(|s| (s.as_str(), &b""[..])));
+        let r = load(&zip::write(&e, false));
+        assert_eq!(r.value.is_some(), ok, "{n} entries");
+    }
+    // Single entry decompressed: 64 MB loads, one byte more does not. The data compresses about
+    // 4:1, under the ratio cap, so the package stays under 64 MB.
+    let mut rng = mpe_core::Pcg32::new(1, 2);
+    let lowent: Vec<u8> = (0..zip::MAX_ENTRY as usize + 1).map(|_| rng.below(4) as u8).collect();
+    let fast = |extra: &[(&str, &[u8])]| {
+        let mj = serde_json::to_vec(&minimal()).unwrap();
+        let png = atlas(64, 64);
+        let mut e: Vec<(&str, &[u8])> = vec![("tileset.json", &mj), ("atlas.png", &png)];
+        e.extend_from_slice(extra);
+        zip::write_level(&e, 1)
+    };
+    for (n, ok) in [(zip::MAX_ENTRY as usize, true), (zip::MAX_ENTRY as usize + 1, false)] {
+        let r = load(&fast(&[("blob.bin", &lowent[..n])]));
+        assert_eq!(r.value.is_some(), ok, "{n} bytes");
+        if !ok {
+            assert_eq!(codes(&r.diags, Level3::Error), vec!["TS_TOO_LARGE"]);
+        }
+    }
+    // Total decompressed: checked from the central directory before anything is inflated, so a
+    // package listing more than 256 MB is rejected even if its data is cut short.
+    let quarter = &lowent[..zip::MAX_ENTRY as usize];
+    let pkg = fast(&[("a", quarter), ("b", quarter)]);
+    assert!(load(&pkg).value.is_some());
+    let mut raw = fast(&[("a", quarter), ("b", quarter), ("c", &lowent[..16]), ("d", &lowent[..16])]);
+    // Declare c and d as 64 MB each in the central directory: 4 × 64 MB + manifest + atlas.
+    let cd = raw.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).unwrap();
+    let cd_off = u32::from_le_bytes(raw[cd + 16..cd + 20].try_into().unwrap()) as usize;
+    let mut p = cd_off;
+    while p < cd {
+        let nlen = u16::from_le_bytes(raw[p + 28..p + 30].try_into().unwrap()) as usize;
+        let name = std::str::from_utf8(&raw[p + 46..p + 46 + nlen]).unwrap().to_string();
+        if name == "c" || name == "d" {
+            raw[p + 24..p + 28].copy_from_slice(&(zip::MAX_ENTRY as u32).to_le_bytes());
+            raw[p + 20..p + 24].copy_from_slice(&(zip::MAX_ENTRY as u32 / 8).to_le_bytes());
+        }
+        p += 46 + nlen;
+    }
+    let r = load(&raw);
+    assert_eq!(codes(&r.diags, Level3::Error), vec!["TS_TOO_LARGE"], "{:?}", r.diags);
+    // PNG side: 16384 loads, 16385 does not (header only; the pixels would exceed the budget).
+    for (w, ok) in [(16_384u32, true), (16_385, false)] {
+        let img = encode(&Image { width: w, height: 1, rgba: vec![0; w as usize * 4] });
+        let mut m = minimal();
+        m["atlases"] = json!([{"file": "wide.png"}]);
+        let mj = serde_json::to_vec(&m).unwrap();
+        let r = load(&zip::write(&[("tileset.json", &mj), ("wide.png", &img)], true));
+        assert_eq!(r.value.is_some(), ok, "width {w}");
+    }
+    // Decoded pixels across all PNGs: 64 Mpx.
+    let tall = |h: u32| encode(&Image { width: 4000, height: h, rgba: vec![0; 4000 * h as usize * 4] });
+    let a = tall(8000); // 32 Mpx
+    let b_ok = tall(8000); // 64 Mpx in total: allowed
+    let b_over = tall(8001);
+    for (b, ok) in [(&b_ok, true), (&b_over, false)] {
+        let mut m = minimal();
+        m["atlases"] = json!([{"file": "a.png"}, {"file": "b.png"}]);
+        let mj = serde_json::to_vec(&m).unwrap();
+        let r = load(&zip::write(&[("tileset.json", &mj), ("a.png", &a), ("b.png", b)], true));
+        assert_eq!(r.value.is_some(), ok);
+    }
+    // Manifest: 4 MB, nesting 64.
+    let mut m = minimal();
+    m["description"] = json!("x".repeat(100));
+    m["padding"] = json!("y".repeat((4 << 20) - serde_json::to_vec(&m).unwrap().len() - 14));
+    let mj = serde_json::to_vec(&m).unwrap();
+    assert!(mj.len() <= 4 << 20);
+    // Stored, since repeated letters deflate past the ratio cap.
+    assert!(load(&zip::write(&[("tileset.json", &mj), ("atlas.png", &atlas(64, 64))], false)).value.is_some());
+    m["padding2"] = json!("z".repeat(64));
+    let mj = serde_json::to_vec(&m).unwrap();
+    assert_eq!(err_code(&zip::write(&[("tileset.json", &mj), ("atlas.png", &atlas(64, 64))], false)), "TS_TOO_LARGE");
+    for (depth, ok) in [(62usize, true), (65, false)] {
+        let mut m = minimal();
+        let nested: Value = serde_json::from_str(&format!("{}1{}", "[".repeat(depth), "]".repeat(depth))).unwrap();
+        m["deep"] = nested;
+        let r = load(&package(&m, &[]));
+        assert_eq!(r.value.is_some(), ok, "depth {depth}");
+    }
+    // Tiles: 65 536 load, 65 537 do not.
+    for (n, ok) in [(65_536usize, true), (65_537, false)] {
+        let mut m = minimal();
+        let tiles: Vec<Value> = (0..n)
+            .map(|i| json!({"key": format!("t{i}"), "role": "decor", "atlas": 0, "rect": [0, 0, 8, 8]}))
+            .collect();
+        m["tiles"] = Value::Array(tiles);
+        let r = load(&package(&m, &[]));
+        assert_eq!(r.value.is_some(), ok, "{n} tiles");
+    }
+}
+
+#[test]
+fn ts04_bombs_traversal_nesting() {
+    // 1000:1 zip bomb: 10 MB of zeros deflates to about 10 kB.
+    let zeros = vec![0u8; 10 << 20];
+    assert_eq!(err_code(&package(&minimal(), &[("bomb.bin", zeros)])), "TS_ZIP_BOMB");
+    // Path traversal and absolute names.
+    for name in ["../evil.png", "a/../../evil", "/etc/passwd", "C:\\x.png", "a\\..\\b"] {
+        let mj = serde_json::to_vec(&minimal()).unwrap();
+        let bytes = zip::write(&[("tileset.json", &mj), (name, b"x")], false);
+        assert_eq!(err_code(&bytes), "TS_BAD_ENTRY_NAME", "{name}");
+    }
+    // A long name.
+    let long = "n".repeat(256);
+    let mj = serde_json::to_vec(&minimal()).unwrap();
+    assert_eq!(err_code(&zip::write(&[("tileset.json", &mj), (&long, b"x")], false)), "TS_BAD_ENTRY_NAME");
+    // Nested ZIP, by content and by name.
+    let inner = zip::write(&[("x.txt", b"hello")], false);
+    assert_eq!(err_code(&package(&minimal(), &[("inner.bin", inner)])), "TS_NESTED_ARCHIVE");
+    assert_eq!(err_code(&package(&minimal(), &[("more.mptiles", b"not really".to_vec())])), "TS_NESTED_ARCHIVE");
+    // Not a ZIP at all; a truncated one; a flipped byte (CRC).
+    assert_eq!(err_code(b"hello"), "TS_NOT_ZIP");
+    let good = package(&minimal(), &[]);
+    assert!(matches!(err_code(&good[..good.len() - 30]).as_str(), "TS_NOT_ZIP" | "TS_BAD_PACKAGE"));
+    let stored =
+        zip::write(&[("tileset.json", &serde_json::to_vec(&minimal()).unwrap()), ("atlas.png", &atlas(8, 8))], false);
+    let mut bad = stored.clone();
+    bad[50] ^= 0x20; // inside the manifest data
+    assert_eq!(err_code(&bad), "TS_BAD_PACKAGE");
+    // Missing manifest; manifest that is not JSON.
+    assert_eq!(err_code(&zip::write(&[("atlas.png", &atlas(8, 8))], false)), "TS_NO_MANIFEST");
+    assert_eq!(err_code(&zip::write(&[("tileset.json", b"{nope")], false)), "TS_BAD_MANIFEST");
+}
+
+#[test]
+fn ts05_malformed_fields_warn() {
+    let mut m = minimal();
+    m["tiles"][0]["rect"] = json!([60, 60, 16, 16]); // past the 64×64 atlas: clipped
+    m["tiles"][1]["rect"] = json!([100, 0, 16, 16]); // outside: dropped
+    m["tiles"][2]["anim"] = json!("wobble");
+    m["tiles"].as_array_mut().unwrap().push(json!({"key": "BAD KEY", "role": "decor"}));
+    m["tiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "glow", "role": "decor", "rect": [0, 0, 8, 8], "sparkle": 3}));
+    m["zones"] = json!({"x": {"tint": "red", "min_intensity": 5000}});
+    m["tile_px"] = json!(1000);
+    m["future_field"] = json!({"a": 1});
+    m.as_object_mut().unwrap().remove("license");
+    m["physics"]["gravity_up_tps2"] = json!(48);
+    m["physics"]["coyote_ms"] = json!("100000");
+    m["atlases"][0]["sha256"] = json!("sha256:0000000000000000000000000000000000000000000000000000000000000000");
+    m["sfx"] = json!({"jump": "nope.wav", "land": "noise.wav"});
+    let r = load(&package(&m, &[("noise.wav", b"RIFF....garbage".to_vec())]));
+    let ts = r.value.expect("still loads");
+    let w = codes(&r.diags, Level3::Warning);
+    let i = codes(&r.diags, Level3::Info);
+    for c in
+        ["TS_RECT", "TS_FIELD", "TS_NO_LICENSE", "TS_CHECKSUM", "TS_MISSING_FILE", "TS_BAD_SOUND", "TS_MISSING_ROLE"]
+    {
+        assert!(w.contains(&c.to_string()), "missing {c} in {w:?}");
+    }
+    assert!(w.contains(&"PHY_CLAMPED".to_string()) || w.contains(&"PHY_OUT_OF_RANGE".to_string()), "{w:?}");
+    assert!(i.contains(&"TS_UNKNOWN_FIELD".to_string()));
+    assert!(codes(&r.diags, Level3::Error).is_empty());
+    assert_eq!(ts.tile_px, 16);
+    let ground = ts.tile("ground").unwrap();
+    assert_eq!(ground.frames, vec![[60, 60, 4, 4]]);
+    assert!(ts.tile("spikes").unwrap().frames.is_empty());
+    assert!(ts.tile("glow").is_some());
+    // Missing roles each give a warning that names the role.
+    let roles: Vec<&str> = r.diags.iter().filter(|d| d.code == "TS_MISSING_ROLE").map(|d| d.message.as_str()).collect();
+    assert!(roles.iter().any(|m| m.contains("hazard")) && roles.iter().any(|m| m.contains("goal")), "{roles:?}");
+}
+
+fn grid(rows: &[&str]) -> Grid {
+    // rows[0] is the top row.
+    let h = rows.len() as u32;
+    let w = rows[0].len() as u32;
+    let mut g = Grid::new(w, h, 0);
+    for (r, line) in rows.iter().enumerate() {
+        for (c, ch) in line.chars().enumerate() {
+            let code = match ch {
+                '#' => SOLID,
+                '=' => ONE_WAY,
+                _ => continue,
+            };
+            g.set(c as i64, (h as usize - 1 - r) as i64, code);
+        }
+    }
+    g
+}
+
+#[test]
+fn ts06_autotile_masks() {
+    assert_eq!(masks(Mode::Bitmask4).len(), 16);
+    assert_eq!(masks(Mode::Blob47).len(), 47);
+    let g = grid(&["....", ".##.", ".###", "####"]);
+    // (col, ty) with ty counted from the bottom row 0.
+    let b4 = |c, t| mask(&g, c, t, Mode::Bitmask4);
+    assert_eq!(b4(1, 2), 2 | 4); // E, S
+    assert_eq!(b4(2, 2), 4 | 8); // S, W
+    assert_eq!(b4(3, 1), 2 | 4 | 8); // E is past the right edge, which matches; N is empty
+    assert_eq!(b4(0, 0), 2 | 4 | 8); // left edge and below the grid match; N is empty
+    assert_eq!(b4(0, 1), 8); // empty cell: matches nothing inside the grid, only the left edge
+    let bl = |c, t| mask(&g, c, t, Mode::Blob47);
+    assert_eq!(bl(2, 1), 1 | 4 | 16 | 64 | 8 | 32 | 128); // N E S W, SE SW NW (NE empty)
+    assert_eq!(bl(1, 2), 4 | 16 | 8); // E S and SE
+                                      // Every reduced blob mask is reachable from a 3×3 neighbourhood: 47 distinct.
+    let mut seen = std::collections::BTreeSet::new();
+    for bits in 0u32..256 {
+        let mut g = Grid::new(3, 3, 0);
+        g.set(1, 1, SOLID);
+        let pos = [(1, 2), (2, 2), (2, 1), (2, 0), (1, 0), (0, 0), (0, 1), (0, 2)];
+        for (i, (c, t)) in pos.iter().enumerate() {
+            if bits >> i & 1 == 1 {
+                g.set(*c, *t, SOLID);
+            }
+        }
+        // Interior cell of a 3×3 grid: nothing outside is looked at.
+        seen.insert(mask(&g, 1, 1, Mode::Blob47));
+    }
+    assert_eq!(seen.len(), 47);
+    // One-way cells match only one-way cells.
+    let g2 = grid(&["==#"]);
+    assert_eq!(mask(&g2, 1, 0, Mode::Bitmask4), 8 | 4); // W one-way, below matches; E is solid: no
+}
+
+fn level_with_zones(zones: Value) -> Value {
+    let g = grid(&["........", "........", "........", "##..####", "########"]);
+    json!({
+        "schema": "mpe.level/1",
+        "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": zones,
+    })
+}
+
+#[test]
+fn ts07_zone_selection() {
+    let mut m = minimal();
+    m["zones"] = json!({
+        "default": {"background": "sky"},
+        "calm": {"labels": ["A", "verse"], "min_intensity": 0},
+        "loud": {"labels": ["A"], "min_intensity": 600},
+        "loud2": {"labels": ["A"], "min_intensity": 600},
+        "b_only": {"labels": ["B"], "min_intensity": 300},
+    });
+    let ts = load(&package(&m, &[])).value.unwrap();
+    use mpe_tileset::skin::pick_zone;
+    assert_eq!(pick_zone(&ts, "A", None, 100), Some("calm"));
+    assert_eq!(pick_zone(&ts, "A", None, 600), Some("loud")); // tie with loud2: byte order
+    assert_eq!(pick_zone(&ts, "A", None, 1000), Some("loud"));
+    assert_eq!(pick_zone(&ts, "B", None, 200), Some("default")); // below min_intensity
+    assert_eq!(pick_zone(&ts, "B", None, 300), Some("b_only"));
+    assert_eq!(pick_zone(&ts, "Z", Some("verse"), 0), Some("calm")); // function guess
+    assert_eq!(pick_zone(&ts, "Z", None, 0), Some("default"));
+    m["zones"].as_object_mut().unwrap().remove("default");
+    let ts = load(&package(&m, &[])).value.unwrap();
+    assert_eq!(pick_zone(&ts, "Z", None, 0), None);
+    // Zone-only tiles appear only in their zone.
+    let mut m = minimal();
+    m["zones"] = json!({"x": {"labels": ["B"]}});
+    m["tiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "ground_x", "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16], "zone": "x"}));
+    let ts = load(&package(&m, &[])).value.unwrap();
+    let lv = level_with_zones(json!([
+        {"tx0": 0, "tx1": 4, "section": 0, "label": "A", "intensity": 0},
+        {"tx0": 4, "tx1": 8, "section": 1, "label": "B", "intensity": 0},
+    ]));
+    let s = skin(&lv, &ts).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+    let bottom: Vec<&str> = col[..8].iter().map(|&i| pal[i as usize].as_str()).collect();
+    assert_eq!(&bottom[..4], &["ground"; 4]);
+    assert_eq!(&bottom[4..], &["ground_x"; 4]);
+}
+
+fn decor_tileset(example: Option<Value>) -> mpe_tileset::Tileset {
+    let mut m = minimal();
+    let t = m["tiles"].as_array_mut().unwrap();
+    t.push(json!({"key": "tuft", "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16], "anchor": "on_ground", "weight": 400}));
+    t.push(json!({"key": "cloud", "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16], "anchor": "background", "weight": 50}));
+    t.push(json!({"key": "vine", "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16], "anchor": "under_ceiling"}));
+    if let Some(e) = example {
+        m["decor_example"] = e;
+    }
+    load(&package(&m, &[])).value.unwrap()
+}
+
+fn long_level() -> Value {
+    // A generated level from the corpus fixtures.
+    let fx = |n: &str| -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"))).unwrap(),
+        )
+        .unwrap()
+    };
+    let (b, s) = (fx("beats_click_120"), fx("structure_ABABCB"));
+    let p = mpe_physics::PhysicsProfile::from_artifact(&fx("physics_default")).unwrap();
+    let pid = p.id();
+    let rules = mpe_gen::TileRules::default_for(&pid);
+    let params = mpe_gen::GenParams::with(3, 0);
+    let out = mpe_gen::generate(&mpe_gen::GenInput {
+        beats: &b,
+        beats_id: b["id"].as_str().unwrap(),
+        structure: &s,
+        structure_id: s["id"].as_str().unwrap(),
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+    });
+    out.value.unwrap().level
+}
+
+#[test]
+fn ts08_decor_wfc() {
+    let lv = long_level();
+    let ex = json!({"width": 4, "height": 5, "cells": [
+        "ground", "ground", "ground", "ground",
+        "tuft", "", "tuft", "tuft",
+        "", "", "", "",
+        "", "cloud", "cloud", "",
+        "", "", "", ""]});
+    let ts = decor_tileset(Some(ex));
+    let a = skin(&lv, &ts);
+    let b = skin(&lv, &ts);
+    assert_eq!(a.value, b.value, "deterministic");
+    let s = a.value.unwrap();
+    assert!(codes(&a.diags, Level3::Warning).is_empty(), "{:?}", a.diags);
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    let dec = mpe_tileset::skin::unrle(s["decor"].as_str().unwrap()).unwrap();
+    let w = s["width"].as_u64().unwrap() as usize;
+    let g = mpe_core::grid::decode_rle(
+        w as u32,
+        s["height"].as_u64().unwrap() as u32,
+        0,
+        lv["grid"]["rle"].as_str().unwrap(),
+    )
+    .unwrap();
+    let mut n_tuft = 0;
+    for (i, &k) in dec.iter().enumerate() {
+        let key = pal[k as usize].as_str();
+        let (c, t) = ((i % w) as i64, (i / w) as i64);
+        if key.is_empty() {
+            continue;
+        }
+        assert_eq!(g.get(c, t), 0, "decor on a collision cell");
+        match key {
+            "tuft" => {
+                n_tuft += 1;
+                assert!(matches!(g.get(c, t - 1), SOLID | ONE_WAY), "tuft not on ground");
+                // Example: above a tuft only cloud-free empty; right of a tuft: "" or tuft.
+            }
+            "vine" => panic!("vine is not in the example, so it never appears"),
+            _ => {}
+        }
+        // Horizontal pairs inside one zone must appear in the example.
+        if c + 1 < w as i64 && g.get(c + 1, t) == 0 {
+            let r = pal[dec[i + 1] as usize].as_str();
+            let ok = matches!((key, r), ("tuft", "tuft") | ("tuft", "") | ("cloud", "cloud") | ("cloud", ""));
+            let boundary = s["zones"].as_array().unwrap().iter().any(|z| z["tx1"].as_i64() == Some(c + 1));
+            assert!(ok || boundary, "{key} next to {r:?} at {c},{t}");
+        }
+    }
+    assert!(n_tuft > 0);
+    // Changing only art (another atlas rect) leaves the level's collision skin the same.
+    // Contradiction: an example with no pair at all leaves every cell without a neighbour.
+    let bad = json!({"width": 1, "height": 1, "cells": ["tuft"]});
+    let ts = decor_tileset(Some(bad));
+    assert!(ts.decor_example.is_some());
+    let r = skin(&lv, &ts);
+    let fb = r.diags.iter().filter(|d| d.code == "SKIN_FALLBACK").count();
+    assert_eq!(fb, lv["zones"].as_array().unwrap().len());
+    let s = r.value.unwrap();
+    assert!(mpe_tileset::skin::unrle(s["decor"].as_str().unwrap()).unwrap().iter().all(|&k| k == 0));
+    // Without an example every decor tile may sit anywhere its anchor allows.
+    let s = skin(&lv, &decor_tileset(None)).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    assert!(pal.contains(&"vine".to_string()) || pal.contains(&"cloud".to_string()));
+}
+
+#[test]
+fn ts10_hash_checked_import() {
+    let pkg = default_pkg();
+    let sha = mpe_core::sha256_hex(&pkg);
+    let ok = load_expecting(&pkg, &format!("sha256:{sha}"));
+    assert!(ok.value.is_some());
+    let mut tampered = pkg.clone();
+    let n = tampered.len();
+    tampered[n / 2] ^= 1;
+    let r = load_expecting(&tampered, &format!("sha256:{sha}"));
+    assert!(r.value.is_none());
+    assert_eq!(codes(&r.diags, Level3::Warning), vec!["TS_HASH_MISMATCH"]);
+}
+
+#[test]
+fn default_tileset_is_packed_from_its_folder() {
+    // assets/tilesets/default.mptiles must be `pack-tileset` of assets/tilesets/default.
+    let dir = format!("{}/../../assets/tilesets/default", env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    fn walk(d: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let mut es: Vec<_> = std::fs::read_dir(d).unwrap().flatten().collect();
+        es.sort_by_key(|e| e.file_name());
+        for e in es {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else {
+                let rel: Vec<String> = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into())
+                    .collect();
+                out.push((rel.join("/"), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    walk(std::path::Path::new(&dir), std::path::Path::new(&dir), &mut files);
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    assert_eq!(zip::write(&refs, true), default_pkg(), "re-run pack-tileset");
+}
+
+/// GEN-02: two tilesets with the same physics and rules but different art give the same level.
+#[test]
+fn gen02_art_does_not_change_the_level() {
+    let base = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/tilesets/default.mptiles")).unwrap();
+    let ar = zip::read(&base).unwrap();
+    let mut m: Value = serde_json::from_slice(&ar.entries["tileset.json"]).unwrap();
+    m["name"] = json!("Inverted");
+    let mj = serde_json::to_vec(&m).unwrap();
+    let mut budget = 64_000_000u64;
+    let mut img = mpe_tileset::image::decode(&ar.entries["atlas.png"], &mut budget).unwrap().unwrap();
+    for px in img.rgba.chunks_mut(4) {
+        for c in &mut px[..3] {
+            *c = 255 - *c;
+        }
+    }
+    let atlas = encode(&img);
+    let mut entries: Vec<(&str, &[u8])> = vec![("tileset.json", &mj), ("atlas.png", &atlas)];
+    for name in &ar.order {
+        if name != "tileset.json" && name != "atlas.png" {
+            entries.push((name, &ar.entries[name]));
+        }
+    }
+    let other = zip::write(&entries, true);
+    let a = load(&base).value.unwrap();
+    let b = load(&other).value.unwrap();
+    assert_ne!(a.package_sha256, b.package_sha256);
+    let fx = |n: &str| -> Value {
+        let p = format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    };
+    let (beats, st) = (fx("beats_click_120"), fx("structure_ABABCB"));
+    let level = |ts: &mpe_tileset::Tileset| {
+        let params = mpe_gen::GenParams::with(3, 0);
+        let o = mpe_gen::generate(&mpe_gen::GenInput {
+            beats: &beats,
+            beats_id: beats["id"].as_str().unwrap(),
+            structure: &st,
+            structure_id: st["id"].as_str().unwrap(),
+            override_id: None,
+            physics: &ts.physics,
+            physics_id: &ts.physics_id,
+            rules: &ts.rules,
+            params: &params,
+            check_softlocks: true,
+        })
+        .value
+        .unwrap();
+        mpe_core::content_id(&o.level).unwrap()
+    };
+    assert_eq!(level(&a), level(&b));
+}
