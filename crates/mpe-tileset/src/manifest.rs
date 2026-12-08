@@ -157,6 +157,47 @@ impl Tileset {
         self.tiles.iter().find(|t| t.key == key)
     }
 
+    /// Prefix of the keys `fill_missing_roles` copies in.
+    pub const FILL_PREFIX: &'static str = "default:";
+
+    /// Collision roles with no usable tile for every zone take `base`'s tiles (11 sec 8: the
+    /// default tileset's art fills missing roles). A level made with other tile rules, such as a
+    /// shared one with hazards for a tileset that allows none, then still shows every solid,
+    /// one-way and hazard cell. Copied tiles keep their frames and autotile group, with keys and
+    /// group names prefixed by `FILL_PREFIX`, `base`'s atlases appended and no zone. Returns the
+    /// roles filled. Collision and ids are unchanged (SPEC-NOTES).
+    pub fn fill_missing_roles(&mut self, base: &Tileset) -> Vec<Role> {
+        let usable =
+            |ts: &Tileset, r: Role| ts.tiles.iter().any(|t| t.role == r && t.zone.is_none() && !t.frames.is_empty());
+        let roles: Vec<Role> = [Role::Solid, Role::Oneway, Role::Hazard]
+            .into_iter()
+            .filter(|&r| !usable(self, r) && usable(base, r))
+            .collect();
+        if roles.is_empty() {
+            return roles;
+        }
+        let pre = Self::FILL_PREFIX;
+        let shift = self.atlases.len() as u64;
+        self.atlases.extend(base.atlases.iter().cloned());
+        self.atlas_files.extend(base.atlas_files.iter().cloned());
+        for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && !t.frames.is_empty()) {
+            let mut c = t.clone();
+            c.key = format!("{pre}{}", t.key);
+            c.atlas = t.atlas.saturating_add(shift);
+            c.zone = None;
+            if let Some(g) = &t.autotile {
+                if let Some(grp) = base.autotile.get(g) {
+                    let mut grp = grp.clone();
+                    grp.map.values_mut().for_each(|k| *k = format!("{pre}{k}"));
+                    self.autotile.insert(format!("{pre}{g}"), grp);
+                }
+                c.autotile = Some(format!("{pre}{g}"));
+            }
+            self.tiles.push(c);
+        }
+        roles
+    }
+
     /// Jump height, full-jump distance at run speed and air time (11 sec 4), in thousandths of a
     /// tile and milliseconds.
     pub fn feel(&self) -> Value {
@@ -195,12 +236,18 @@ pub fn feel(p: &PhysicsProfile) -> Value {
     let mut t = JumpTable::new(p, 8);
     let full = t.full_hold;
     let apex = t.apex(full);
-    let air = t.landing(full, 0).unwrap_or(0) as i64;
+    let air = i128::from(t.landing(full, 0).unwrap_or(0));
     json!({
-        "jump_height_milli_tiles": apex * 1000 / U,
-        "jump_distance_milli_tiles": air * p.run_speed as i64 * 1000 / U,
-        "air_time_ms": air * 1000 / mpe_core::TICK_HZ,
+        "jump_height_milli_tiles": milli(i128::from(apex), U),
+        "jump_distance_milli_tiles": milli(air * i128::from(p.run_speed), U),
+        "air_time_ms": milli(air, mpe_core::TICK_HZ),
     })
+}
+
+/// `num × 1000 / den` in i128, saturated to i64: an accepted physics block can be airborne for
+/// hundreds of millions of ticks at the capped run speed, past i64 before the division (SPEC-NOTES).
+fn milli(num: i128, den: i64) -> i64 {
+    (num * 1000 / i128::from(den)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 /// Nesting depth of a JSON text, without parsing it.

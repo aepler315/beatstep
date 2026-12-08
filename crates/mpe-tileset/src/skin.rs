@@ -524,6 +524,24 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
     Outcome::ok(out, diags)
 }
 
+/// Loads the package `bytes` and skins `level` with it (the CLI's `skin`, the wasm `skin_level`).
+/// Solid, one-way and hazard roles the package has no art for first take the tiles of the
+/// package `default_bytes`, the default tileset (11 sec 8, SPEC-NOTES 45d); when that does not
+/// load, nothing is filled. The diagnostics are the load's, then the skin's.
+pub fn skin_package(level: &Value, bytes: &[u8], default_bytes: &[u8]) -> Outcome<Value> {
+    let r = crate::load(bytes);
+    let mut diags = r.diags;
+    let Some(mut ts) = r.value else {
+        return Outcome { value: None, diags };
+    };
+    if let Some(base) = crate::load(default_bytes).value {
+        ts.fill_missing_roles(&base);
+    }
+    let s = skin(level, &ts);
+    diags.extend(s.diags);
+    Outcome { value: s.value, diags }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
