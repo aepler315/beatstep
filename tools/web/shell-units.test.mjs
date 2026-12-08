@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
+import { beatAt } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -280,6 +281,19 @@ await check('keys typed into a text field stay with the field; their release sti
     controls.detach();
     delete globalThis.window;
   }
+});
+
+await check('the beat cue follows the looped audio past the song end', () => {
+  // 500 ms beats, a 4.25 s track that loops from 0 (SPEC-NOTES 57h)
+  const beats = { beats: Array.from({ length: 9 }, (_, i) => i * 11025) };
+  const [loopStart, endUs] = [0, 4_250_000];
+  const audioUs = (t) => (t < endUs ? t : loopStart + ((t - loopStart) % (endUs - loopStart)));
+  // the audible beats after the seam are at song time 4.25 s and 4.75 s
+  assert.equal(beatAt(beats, audioUs(4_250_000)), 0);
+  assert.equal(beatAt(beats, audioUs(4_750_000)), 1);
+  // song time itself would put the flash between them
+  assert.equal(beatAt(beats, 4_250_000), 8.5);
+  assert.equal(beatAt(beats, 2_250_000), 4.5);
 });
 
 console.log(`shell units: ${checks} checks passed`);

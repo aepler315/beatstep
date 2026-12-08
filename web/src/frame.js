@@ -34,3 +34,26 @@ export function applyInput(game, ctxUs, buttons) {
   if (game.done()) return false;
   return game.input(game.heard_us(ctxUs), buttons);
 }
+
+const SR = 22050; // canonical analysis rate: beat samples are at this rate
+
+/**
+ * Fractional beat index heard at song time `songUs`: beat `i` at `beats.beats[i]` samples (at
+ * 22 050 Hz), extrapolated past the last beat by the last interval.
+ * @param {{ beats: number[] }} beats
+ * @param {number} songUs
+ */
+export function beatAt(beats, songUs) {
+  const b = beats.beats;
+  const s = (songUs * SR) / 1e6;
+  let lo = 0;
+  let hi = b.length - 1;
+  if (!b.length || s < b[0]) return 0;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (b[m] <= s) lo = m;
+    else hi = m - 1;
+  }
+  const next = b[lo + 1] ?? b[lo] + (b[lo] - (b[lo - 1] ?? b[lo] - SR / 2));
+  return lo + (s - b[lo]) / Math.max(1, next - b[lo]);
+}
