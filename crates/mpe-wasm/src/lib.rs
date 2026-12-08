@@ -185,9 +185,11 @@ impl Game {
         self.tl.set_heard_offset(us as i64);
     }
 
-    /// `loop_last_phrase`: past `end_us` the audio repeats from `loop_start_us`.
+    /// `loop_last_phrase`: past `end_us` the audio repeats from `loop_start_us`. Presses during
+    /// the loop are judged against it and the replay carries it (SPEC-NOTES 57b).
     pub fn set_loop(&mut self, loop_start_us: f64, end_us: f64) -> bool {
         self.looped = mpe_runtime::LoopMap::new(loop_start_us as i64, end_us as i64);
+        self.s.set_loop(self.looped);
         self.looped.is_some()
     }
     /// Audio position heard at song time `song_us` (the song time itself without a loop).
@@ -236,20 +238,16 @@ impl Game {
 
     /// `[x, y, vx, vy, grounded, dead, tick, locked, deaths, done]` (positions in 1/65536 tile).
     pub fn body(&self) -> Vec<f64> {
-        let p = self.s.player();
-        let b = &p.body;
-        vec![
-            b.x as f64,
-            b.y as f64,
-            b.vx as f64,
-            b.vy as f64,
-            b.grounded as u8 as f64,
-            b.dead as u8 as f64,
-            p.tick as f64,
-            self.s.locked() as u8 as f64,
-            p.deaths as f64,
-            self.s.done() as u8 as f64,
-        ]
+        body_of(self.s.player(), self.s.done())
+    }
+    /// What to draw at context time `ctx_us` (12 sec 5, 13 sec 3): the state at song time
+    /// `heard + visual_offset_us`, from a kept snapshot when that is behind the simulation and a
+    /// discarded prediction when ahead (each up to 250 ms). Same layout as `body`; visual only.
+    pub fn visual_body(&self, ctx_us: f64, visual_offset_us: f64) -> Vec<f64> {
+        // Only 250 ms either side is reachable; the clamp keeps any typed offset in range.
+        let shown = self.tl.heard_us(ctx_us as i64) + (visual_offset_us as i64).clamp(-10_000_000, 10_000_000);
+        let p = self.s.visual_state(mpe_score::tick_sub(shown.max(0)).0);
+        body_of(&p, self.s.done() && p.tick >= self.s.tick())
     }
     pub fn tick(&self) -> f64 {
         self.s.tick() as f64
@@ -267,6 +265,22 @@ impl Game {
     pub fn replay(&self) -> String {
         mpe_core::jcs::jcs_string(&self.s.replay_json()).unwrap_or_default()
     }
+}
+
+fn body_of(p: &mpe_score::Player, done: bool) -> Vec<f64> {
+    let b = &p.body;
+    vec![
+        b.x as f64,
+        b.y as f64,
+        b.vx as f64,
+        b.vy as f64,
+        b.grounded as u8 as f64,
+        b.dead as u8 as f64,
+        p.tick as f64,
+        (p.tick < p.locked_until) as u8 as f64,
+        p.deaths as f64,
+        done as u8 as f64,
+    ]
 }
 
 /// Scores a replay against a level (`mpe.score/1`, canonical JSON).

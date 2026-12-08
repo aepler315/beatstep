@@ -53,6 +53,131 @@ fn gen03_physics_change_keeps_plan() {
     assert_eq!(plan(&a), plan(&c), "same musical plan");
     assert_ne!(a.level["grid"]["rle"], c.level["grid"]["rle"], "new geometry");
     assert_eq!(c.report["passed"], true, "{}", c.report);
+    // Physics shapes the plan only through Δmin's `min_flight + 2` term (SPEC-NOTES 34b). Where that
+    // term does not bind (d1..d4 with these profiles), every difficulty keeps the plan and its key.
+    for d in 1..=4u8 {
+        let params = GenParams::with(d, 0);
+        let rate = mpe_gen::plan::Shape::unbound(&mpe_gen::difficulty(d)).min_spacing;
+        for x in [&p, &q] {
+            assert!(mpe_gen::min_flight(x) + 2 <= rate, "d{d}: physics binds Δmin, so this tests nothing");
+        }
+        let (ka, pa) = plan_of(&b, &s, &p, &TileRules::default_for(&p.id()), &params);
+        let (kc, pc) = plan_of(&b, &s, &q, &TileRules::default_for(&q.id()), &params);
+        assert_eq!(ka, kc, "d{d}: same plan key");
+        assert_eq!(pa, pc, "d{d}: same musical plan");
+    }
+}
+
+/// `(plan_key, the whole plan as text)` without building geometry.
+fn plan_of(
+    b: &Value,
+    s: &Value,
+    p: &mpe_physics::PhysicsProfile,
+    rules: &TileRules,
+    params: &GenParams,
+) -> (String, String) {
+    let pid = p.id();
+    let inp = mpe_gen::GenInput {
+        beats: b,
+        beats_id: b["id"].as_str().unwrap_or("sha256:00"),
+        structure: s,
+        structure_id: s["id"].as_str().unwrap_or("sha256:00"),
+        override_id: None,
+        physics: p,
+        physics_id: &pid,
+        rules,
+        params,
+        check_softlocks: true,
+        transfer: None,
+    };
+    let (plan_key, _) = mpe_gen::keys(&inp);
+    let plan = mpe_gen::make_plan(&inp, &plan_key);
+    (plan_key, format!("{plan:?}"))
+}
+
+fn verbs(plan: &str) -> Vec<&str> {
+    plan.split("verb: ").skip(1).map(|t| t.split(',').next().unwrap()).collect()
+}
+
+/// Physics and tile rules shape the plan (10 sec 3.3, 3.5), so they enter `plan_key` wherever they
+/// change it, and one plan key never names two plans (SPEC-NOTES 34b).
+#[test]
+fn plan_key_names_one_plan() {
+    let p = physics();
+    // `min_flight` well above d4's and d5's rate spacing, and below d5's.
+    let mut heavy = p;
+    heavy.gravity_up = p.gravity_up * 2 / 3;
+    heavy.gravity_down = p.gravity_down * 2 / 3;
+    heavy.gravity_release = p.gravity_release * 2 / 3;
+    let mut light = p;
+    light.gravity_up = p.gravity_up * 3 / 2;
+    light.gravity_down = p.gravity_down * 3 / 2;
+    light.gravity_release = p.gravity_release * 3 / 2;
+    let mut q = p;
+    q.run_speed = p.run_speed * 9 / 10;
+    q.jump_velocity = p.jump_velocity * 21 / 20;
+    let rate = |d: u8| mpe_gen::plan::Shape::unbound(&mpe_gen::difficulty(d)).min_spacing;
+    assert_eq!((mpe_gen::min_flight(&p), rate(5)), (74, 75), "the default profile binds Δmin at d5");
+    assert!(mpe_gen::min_flight(&heavy) + 2 > rate(4));
+    assert!(mpe_gen::min_flight(&light) + 2 <= rate(5));
+
+    let songs = [
+        (fixture("beats_click_120"), fixture("structure_ABABCB")),
+        (fixture("beats_ramp_90_150"), fixture("structure_ABABCB")),
+    ];
+    let mut seen: std::collections::BTreeMap<String, String> = Default::default();
+    let mut n = 0;
+    for (b, s) in &songs {
+        for d in 1..=5u8 {
+            let params = GenParams::with(d, 0);
+            let mut at = |x: &mpe_physics::PhysicsProfile, hazards: bool| {
+                let mut rules = TileRules::default_for(&x.id());
+                rules.allow_hazards = hazards;
+                let (k, plan) = plan_of(b, s, x, &rules, &params);
+                let prev = seen.entry(k.clone()).or_insert_with(|| plan.clone());
+                assert_eq!(*prev, plan, "d{d}: plan key {k} names two plans");
+                n += 1;
+                (k, plan)
+            };
+            let (kp, pp) = at(&p, true);
+            let (kh, ph) = at(&heavy, true);
+            let (kl, pl) = at(&light, true);
+            let (kq, _) = at(&q, true);
+            let (kn, pn) = at(&p, false);
+            at(&heavy, false);
+            at(&light, false);
+            // Physics: keyed exactly where `min_flight + 2` binds Δmin.
+            if d <= 3 {
+                assert_eq!((&kh, &ph), (&kp, &pp), "d{d}: heavy physics does not bind");
+            } else {
+                assert_ne!(kh, kp, "d{d}: heavy physics binds Δmin");
+                assert_ne!(ph, pp, "d{d}: heavy physics changes the plan");
+            }
+            if d == 5 {
+                assert_ne!(kl, kp, "d5: the default profile binds Δmin, the light one does not");
+            } else {
+                assert_eq!((&kl, &pl), (&kp, &pp), "d{d}: neither profile binds");
+            }
+            if d <= 4 {
+                assert_eq!(kq, kp, "d{d}: GEN-03's profile does not bind");
+            }
+            // Rules: hazard permission is keyed where the difficulty row draws hazards.
+            if mpe_gen::difficulty(d).hazards {
+                assert_ne!(kn, kp, "d{d}: no hazards changes the motif weights");
+                assert!(!verbs(&pn).contains(&"HopHazard"), "d{d}: hazard hop without hazards");
+            } else {
+                assert_eq!((&kn, &pn), (&kp, &pp), "d{d}: the row has no hazards");
+            }
+        }
+    }
+    // Hazard permission really changes the motifs somewhere, so the key change is not idle.
+    let (b, s) = &songs[0];
+    let with = plan_of(b, s, &p, &TileRules::default_for(&p.id()), &GenParams::with(3, 0)).1;
+    let mut rules = TileRules::default_for(&p.id());
+    rules.allow_hazards = false;
+    let without = plan_of(b, s, &p, &rules, &GenParams::with(3, 0)).1;
+    assert!(verbs(&with).contains(&"HopHazard") && verbs(&with) != verbs(&without));
+    assert_eq!(n, 2 * 5 * 7);
 }
 
 #[test]

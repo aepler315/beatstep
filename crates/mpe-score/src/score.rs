@@ -1,6 +1,7 @@
 //! Judging and the score (12 sec 3–4). All integer arithmetic.
 
 use crate::level::Level;
+use crate::loopmap::LoopMap;
 use crate::play::{Assists, Run, RunEvent};
 use mpe_core::decimal::round_div64;
 use mpe_gen::plan::Song;
@@ -61,8 +62,14 @@ struct Judgment {
     paced: bool,
 }
 
-/// The `ScoreReport` (`mpe.score/1`) for a played run.
+/// The `ScoreReport` (`mpe.score/1`) for a played run, with no end-of-song loop.
 pub fn score(level: &Level, song: &Song, run: &Run, assists: Assists) -> Value {
+    score_with_loop(level, song, run, assists, None)
+}
+
+/// The `ScoreReport` for a played run whose audio loops past its end as `lp` says: presses made
+/// while the loop plays are judged against the beats as they are heard (13 sec 5).
+pub fn score_with_loop(level: &Level, song: &Song, run: &Run, assists: Assists, lp: Option<&LoopMap>) -> Value {
     let n = level.actions.len();
     let mut j: Vec<Option<Judgment>> = vec![None; n];
     for e in &run.events {
@@ -72,7 +79,7 @@ pub fn score(level: &Level, song: &Song, run: &Run, assists: Assists) -> Value {
                 if !a.judged || j[action].is_some() {
                     continue;
                 }
-                let g = level.nearest_grid_us(song, a.section, press_us).unwrap_or(press_us);
+                let g = level.nearest_heard_grid_us(song, a.section, press_us, lp).unwrap_or(press_us);
                 let err = press_us - g;
                 let paced = press_tick >= a.tick - a.early && press_tick <= a.tick + a.late;
                 j[action] = Some(Judgment { grade: grade_for(err, assists.wide_windows), error_us: err, paced });
