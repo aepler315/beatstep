@@ -4,6 +4,7 @@ use mpe_core::content_id;
 use mpe_gen::plan::Song;
 use mpe_physics::PhysicsProfile;
 use mpe_score::calib::{clicks, tap_offset, TapResult};
+use mpe_score::level::MAX_LEVEL_TICK;
 use mpe_score::replay::{events_from_bytes, events_to_bytes};
 use mpe_score::score::{grade_for, Grade};
 use mpe_score::{
@@ -322,6 +323,31 @@ fn sco06c_oversized_imported_levels_are_refused() {
         let mut level = f.level.clone();
         level["actions"][i]["subdivision"] = bad.clone();
         assert!(Level::from_json(&level).err().unwrap().contains("subdivision"), "{bad}");
+    }
+    // A land_tick near i64::MAX overflowed `land_tick + tail` in golden_trace, which both
+    // Game::new and score_replay build; a merely huge one made the trace effectively unbounded.
+    let last = f.level["actions"].as_array().unwrap().len() - 1;
+    for (field, bad) in [
+        ("land_tick", i64::MAX),
+        ("land_tick", MAX_LEVEL_TICK + 1),
+        ("tick", i64::MIN),
+        ("hold_ticks", i64::MAX),
+        ("hold_ticks", -1),
+        ("window_early_ticks", i64::MAX),
+        ("window_late_ticks", i64::MAX),
+    ] {
+        let mut level = f.level.clone();
+        level["actions"][last][field] = bad.into();
+        let e = Level::from_json(&level).err().unwrap_or_else(|| panic!("{field} {bad} was accepted"));
+        assert!(e.contains("out of range"), "{field} {bad}: {e}");
+    }
+    let mut level = f.level.clone();
+    level["start_tick"] = i64::MAX.into();
+    assert!(Level::from_json(&level).err().unwrap().contains("start_tick"));
+    if f.level["checkpoints"].as_array().is_some_and(|c| !c.is_empty()) {
+        let mut level = f.level.clone();
+        level["checkpoints"][0]["sample"] = i64::MAX.into();
+        assert!(Level::from_json(&level).err().unwrap().contains("checkpoint sample"));
     }
     assert!(Level::from_json(&f.level).is_ok());
 }
