@@ -17,6 +17,17 @@ const KEYS = {
   ArrowUp: JUMP,
 };
 
+const TEXT_INPUTS = new Set(['text', 'url', 'search', 'email', 'number', 'password', 'tel']);
+
+/** A key pressed in a field the player types into stays with the field (the tileset link, the
+ * visual offset). Buttons, checkboxes, sliders and menus keep the game keys. */
+export function typingTarget(t) {
+  if (!t) return false;
+  if (t.isContentEditable) return true;
+  if (t.tagName === 'TEXTAREA') return true;
+  return t.tagName === 'INPUT' && TEXT_INPUTS.has(String(t.type || 'text').toLowerCase());
+}
+
 export class Controls {
   /** @param {(buttons: number, timeMs: number) => void} onChange */
   constructor(onChange, { oneButton = false } = {}) {
@@ -68,7 +79,7 @@ export class Controls {
   attach(touchSurface) {
     this.on(window, 'keydown', (e) => {
       const k = KEYS[e.code];
-      if (!k) return;
+      if (!k || typingTarget(e.target)) return;
       e.preventDefault();
       // An autorepeat of a key already held changes nothing; one whose first press was missed
       // (held before attach or across a blur) counts as the press.
