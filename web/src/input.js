@@ -35,6 +35,15 @@ export class Controls {
     return b;
   }
 
+  /**
+   * The state held before any event (right, in one-button mode), for the caller to apply at
+   * the first tick. Later changes are reported against it.
+   */
+  held() {
+    this.last = this.buttons;
+    return this.last;
+  }
+
   emit(t) {
     const b = this.buttons;
     if (b !== this.last) {

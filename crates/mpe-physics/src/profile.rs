@@ -102,6 +102,11 @@ pub fn apex_units(v: i64, g: i64) -> i64 {
     (n * v - g * n * (n + 1) / 2) as i64
 }
 
+/// Authored magnitudes above this many units (tiles, tiles/s, ms, ...) are saturated before any
+/// conversion. Every field's clamp is reached long before this, so the result is the same clamped
+/// profile, while the i128 conversions below cannot overflow (SPEC-NOTES).
+const MAX_AUTHORED: i128 = 1_000_000_000_000;
+
 struct Norm<'a> {
     diags: &'a mut Diagnostics,
     errors: bool,
@@ -110,6 +115,14 @@ struct Norm<'a> {
 impl Norm<'_> {
     fn dec(&mut self, field: &str, s: &str) -> (i128, i128) {
         match parse_decimal(s) {
+            Ok((num, den)) if num.unsigned_abs() > MAX_AUTHORED.unsigned_abs() * den.unsigned_abs() => {
+                let sat = if num < 0 { -MAX_AUTHORED } else { MAX_AUTHORED };
+                self.diags.push(
+                    Diag::warning("PHY_CLAMPED", format!("{field} magnitude above {MAX_AUTHORED}; treated as {sat}"))
+                        .at(field),
+                );
+                (sat, 1)
+            }
             Ok(v) => v,
             Err(e) => {
                 // A bad number cannot be turned into physics; that is an error (the tileset loader falls back).
@@ -185,7 +198,8 @@ pub fn normalize(spec: &PhysicsSpec) -> Outcome<PhysicsProfile> {
     // Smallest launch velocity whose discrete full-hold apex reaches the authored height.
     let target = units(d_jh).max(0);
     let max_apex = apex_units(MAX_RATE, gravity_up);
-    let target = if target as i64 > max_apex {
+    // Compare in i128 before narrowing so a huge target cannot wrap past the cap.
+    let target = if target > max_apex as i128 {
         n.diags.push(
             Diag::warning("PHY_CLAMPED", "jump_height_tiles too high for the velocity cap").at("jump_height_tiles"),
         );
@@ -251,4 +265,78 @@ pub fn normalize(spec: &PhysicsSpec) -> Outcome<PhysicsProfile> {
 /// Normalize the default spec (no diagnostics expected).
 pub fn default_profile() -> PhysicsProfile {
     normalize(&PhysicsSpec::default_spec()).value.expect("default spec normalizes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(spec: &mut PhysicsSpec, field: &str, v: &str) {
+        let s = match field {
+            "run_speed_tps" => &mut spec.run_speed_tps,
+            "ground_accel_tps2" => &mut spec.ground_accel_tps2,
+            "ground_decel_tps2" => &mut spec.ground_decel_tps2,
+            "air_accel_tps2" => &mut spec.air_accel_tps2,
+            "gravity_up_tps2" => &mut spec.gravity_up_tps2,
+            "gravity_down_tps2" => &mut spec.gravity_down_tps2,
+            "gravity_release_mult" => &mut spec.gravity_release_mult,
+            "jump_height_tiles" => &mut spec.jump_height_tiles,
+            "max_fall_tps" => &mut spec.max_fall_tps,
+            "coyote_ms" => &mut spec.coyote_ms,
+            "jump_buffer_ms" => &mut spec.jump_buffer_ms,
+            "hitbox_w_tiles" => &mut spec.hitbox_w_tiles,
+            "hitbox_h_tiles" => &mut spec.hitbox_h_tiles,
+            _ => unreachable!(),
+        };
+        *s = v.to_string();
+    }
+
+    const FIELDS: [&str; 13] = [
+        "run_speed_tps",
+        "ground_accel_tps2",
+        "ground_decel_tps2",
+        "air_accel_tps2",
+        "gravity_up_tps2",
+        "gravity_down_tps2",
+        "gravity_release_mult",
+        "jump_height_tiles",
+        "max_fall_tps",
+        "coyote_ms",
+        "jump_buffer_ms",
+        "hitbox_w_tiles",
+        "hitbox_h_tiles",
+    ];
+
+    #[test]
+    fn huge_decimals_clamp_without_overflow() {
+        for f in FIELDS {
+            for v in ["999999999999999999999999999999.999999", "-999999999999999999999999999999.999999"] {
+                let mut spec = PhysicsSpec::default_spec();
+                set(&mut spec, f, v);
+                let out = normalize(&spec);
+                assert!(out.value.is_some(), "{f} = {v}");
+                assert!(out.diags.iter().any(|d| d.code == "PHY_CLAMPED" && d.path == f), "{f}");
+            }
+        }
+        // Every field huge at once (also exercises the gravity ratio check).
+        let mut spec = PhysicsSpec::default_spec();
+        for f in FIELDS {
+            set(&mut spec, f, "999999999999999999999999999999.999999");
+        }
+        assert!(normalize(&spec).value.is_some());
+    }
+
+    #[test]
+    fn jump_height_above_i64_target_is_capped() {
+        // 2^48 tiles is a target of exactly 2^64 units: it must clamp to the cap, not wrap to 0.
+        let mut huge = PhysicsSpec::default_spec();
+        huge.jump_height_tiles = "281474976710656".into();
+        let out = normalize(&huge);
+        assert!(out.diags.iter().any(|d| d.code == "PHY_CLAMPED" && d.path == "jump_height_tiles"));
+        let mut big = PhysicsSpec::default_spec();
+        big.jump_height_tiles = "1000000000".into();
+        let capped = normalize(&big).value.unwrap().jump_velocity;
+        assert_eq!(out.value.unwrap().jump_velocity, capped);
+        assert_eq!(capped as i64, MAX_RATE);
+    }
 }
