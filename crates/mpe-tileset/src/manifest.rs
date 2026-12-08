@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_MANIFEST: usize = 4 << 20;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_TILES: usize = 65_536;
+/// Cap on one sound's decoded samples, all channels together (2^22 f32 = 16 MiB, about 47 s of
+/// 44.1 kHz stereo). A tiny FLAC of one constant value can expand to gigabytes, which none of
+/// the ZIP or PNG caps see, so decoding stops here and the event is silent (SPEC-NOTES 45c).
+pub const SFX_MAX_DECODED_SAMPLES: u64 = 1 << 22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -847,10 +851,23 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
             c.warn("TS_MISSING_FILE", &path, format!("{file} is not in the package; the event is silent"));
             continue;
         };
-        let r = mpe_ingest::ingest_bytes(data, Some(file));
-        if r.value.is_none() {
-            c.warn("TS_BAD_SOUND", &path, format!("{file} cannot be decoded; the event is silent"));
-            continue;
+        // Only the decode is checked: the canonical (downmixed, resampled) copy a song gets is
+        // never built, and decoding stops at the sound budget before the PCM grows past it.
+        let ext = file.rsplit_once('.').map(|(_, e)| e);
+        match mpe_ingest::decode::decode_capped(data, ext, SFX_MAX_DECODED_SAMPLES) {
+            Ok(d) if d.too_long => {
+                c.warn(
+                    "TS_BAD_SOUND",
+                    &path,
+                    format!("{file} decodes to more than {SFX_MAX_DECODED_SAMPLES} samples; the event is silent"),
+                );
+                continue;
+            }
+            Ok(d) if (mpe_ingest::MIN_SOURCE_RATE..=mpe_ingest::MAX_SOURCE_RATE).contains(&d.pcm.rate) => {}
+            _ => {
+                c.warn("TS_BAD_SOUND", &path, format!("{file} cannot be decoded; the event is silent"));
+                continue;
+            }
         }
         sfx.insert(ev.clone(), data.clone());
     }
