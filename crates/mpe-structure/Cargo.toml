@@ -1,0 +1,17 @@
+[package]
+name = "mpe-structure"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+description = "Hierarchical musical structure: bars, phrases, sections and labels (spec 06)"
+
+[dependencies]
+mpe-core.workspace = true
+mpe-ingest.workspace = true
+mpe-beat.workspace = true
+mpe-songgen.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+mpe-gen.workspace = true
+mpe-physics.workspace = true

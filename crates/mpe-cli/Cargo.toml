@@ -17,5 +17,6 @@ mpe-score.workspace = true
 mpe-tileset.workspace = true
 mpe-ingest.workspace = true
 mpe-beat.workspace = true
+mpe-structure.workspace = true
 serde_json.workspace = true
 crc32fast = "1"

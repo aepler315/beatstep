@@ -1,0 +1,286 @@
+//! Phrases, sections and labels (06 sec 4–5).
+
+use crate::features::DIM;
+use crate::ssm::{cos_shift, norm, Mat};
+
+/// Phrase length penalty `π(ℓ)`.
+pub fn pi(l: usize) -> f64 {
+    match l {
+        4 | 8 => 0.0,
+        2 => 0.6,
+        16 => 0.4,
+        6 => 0.5,
+        _ => 1.0 + 0.1 * (l as f64 - 4.0).abs(),
+    }
+}
+
+pub const MAX_PHRASE: usize = 16;
+
+/// Phrase DP over bars: `Φ(k) = min_ℓ Φ(k−ℓ) − E(k−ℓ) + π(ℓ)`, ties to the longer `ℓ`.
+/// Returns `(start_bar, bars)`.
+pub fn phrase_dp(e: &[f64]) -> Vec<(usize, usize)> {
+    let k = e.len();
+    if k == 0 {
+        return vec![];
+    }
+    let mut phi = vec![f64::INFINITY; k + 1];
+    let mut back = vec![0usize; k + 1];
+    phi[0] = 0.0;
+    for j in 1..=k {
+        for l in (1..=MAX_PHRASE.min(j)).rev() {
+            let c = phi[j - l] - e[j - l] + pi(l);
+            if c < phi[j] {
+                phi[j] = c;
+                back[j] = l;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut j = k;
+    while j > 0 {
+        let l = back[j];
+        out.push((j - l, l));
+        j -= l;
+    }
+    out.reverse();
+    out
+}
+
+pub const MU: f64 = 1.0;
+pub const NU: f64 = 0.35;
+
+/// 2-D prefix sums of `1 − S`, for mean within-section dissimilarity in O(1).
+struct Prefix {
+    n: usize,
+    p: Vec<f64>,
+}
+
+impl Prefix {
+    fn new(s: &Mat) -> Self {
+        let n = s.n;
+        let mut p = vec![0.0; (n + 1) * (n + 1)];
+        for i in 0..n {
+            for j in 0..n {
+                p[(i + 1) * (n + 1) + j + 1] =
+                    (1.0 - s.at(i, j)) + p[i * (n + 1) + j + 1] + p[(i + 1) * (n + 1) + j] - p[i * (n + 1) + j];
+            }
+        }
+        Prefix { n, p }
+    }
+    /// Mean of `1 − S(i, j)` over `i ≠ j` in bars `a..b`; 0 for a single bar.
+    fn mean_off_diag(&self, a: usize, b: usize, s: &Mat) -> f64 {
+        let m = b - a;
+        if m < 2 {
+            return 0.0;
+        }
+        let w = self.n + 1;
+        let block = self.p[b * w + b] - self.p[a * w + b] - self.p[b * w + a] + self.p[a * w + a];
+        let mut diag = 0.0;
+        for i in a..b {
+            diag += 1.0 - s.at(i, i);
+        }
+        (block - diag) / (m * (m - 1)) as f64
+    }
+}
+
+/// Section DP over phrases. `cost(p..q) = −E(first bar of p) + μ·within(p..q) + ν`; sections
+/// have at least 2 phrases except the first and last. Ties keep the longer section.
+/// Returns `(start_phrase, phrases)`.
+pub fn section_dp(phrases: &[(usize, usize)], e: &[f64], s: &Mat) -> Vec<(usize, usize)> {
+    let m = phrases.len();
+    if m == 0 {
+        return vec![];
+    }
+    let pre = Prefix::new(s);
+    let bar_end = |q: usize| if q < m { phrases[q].0 } else { s.n };
+    let mut psi = vec![f64::INFINITY; m + 1];
+    let mut back = vec![0usize; m + 1];
+    psi[0] = 0.0;
+    for q in 1..=m {
+        for p in 0..q {
+            if !psi[p].is_finite() {
+                continue;
+            }
+            if q - p < 2 && p != 0 && q != m {
+                continue;
+            }
+            let a = phrases[p].0;
+            // the within term counts once per phrase, so one long section is not cheaper than
+            // the sections it is made of
+            let c = psi[p] - e[a] + MU * (q - p) as f64 * pre.mean_off_diag(a, bar_end(q), s) + NU;
+            if c < psi[q] {
+                psi[q] = c;
+                back[q] = p;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut q = m;
+    while q > 0 {
+        let p = back[q];
+        out.push((p, q - p));
+        q = p;
+    }
+    out.reverse();
+    out
+}
+
+/// Transposition-invariant segment similarity: the best diagonal path score over offsets with
+/// overlap ≥ min(m, n)/2, maximized over one chroma rotation for the whole pair.
+pub fn sigma(x: (usize, usize), y: (usize, usize), v: &[[f64; DIM]], norms: &[f64]) -> f64 {
+    let (xa, m) = x;
+    let (ya, n) = y;
+    if m == 0 || n == 0 {
+        return 0.0;
+    }
+    let min_ov = m.min(n).div_ceil(2).max(1);
+    let mut best = f64::NEG_INFINITY;
+    for r in 0..12 {
+        // δ: y index = x index + δ
+        let lo = -(m as i64) + 1;
+        let hi = n as i64 - 1;
+        for d in lo..=hi {
+            let i0 = (-d).max(0) as usize;
+            let i1 = m.min((n as i64 - d).max(0) as usize);
+            if i1 <= i0 || i1 - i0 < min_ov {
+                continue;
+            }
+            let mut t = 0.0;
+            for i in i0..i1 {
+                let j = (i as i64 + d) as usize;
+                let (bi, bj) = (xa + i, ya + j);
+                t += (cos_shift(&v[bi], norms[bi], &v[bj], norms[bj], r) + 1.0) / 2.0;
+            }
+            let mean = t / (i1 - i0) as f64;
+            if mean > best {
+                best = mean;
+            }
+        }
+    }
+    if best.is_finite() {
+        best
+    } else {
+        0.0
+    }
+}
+
+pub const THETA: f64 = 0.78;
+
+/// Pairwise σ over sections given as bar spans.
+pub fn sigma_matrix(spans: &[(usize, usize)], v: &[[f64; DIM]]) -> Vec<Vec<f64>> {
+    let norms: Vec<f64> = v.iter().map(norm).collect();
+    let n = spans.len();
+    let mut out = vec![vec![1.0; n]; n];
+    for i in 0..n {
+        for j in i + 1..n {
+            let s = sigma(spans[i], spans[j], v, &norms);
+            out[i][j] = s;
+            out[j][i] = s;
+        }
+    }
+    out
+}
+
+/// Average-linkage clustering with threshold θ; ties merge the pair with the smallest first
+/// index. Returns a cluster id per section, numbered by first appearance.
+pub fn cluster(sig: &[Vec<f64>], theta: f64) -> Vec<usize> {
+    let n = sig.len();
+    let mut clusters: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    loop {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for a in 0..clusters.len() {
+            for b in a + 1..clusters.len() {
+                let mut t = 0.0;
+                for &i in &clusters[a] {
+                    for &j in &clusters[b] {
+                        t += sig[i][j];
+                    }
+                }
+                let avg = t / (clusters[a].len() * clusters[b].len()) as f64;
+                let better = match best {
+                    None => true,
+                    Some((bv, _, _)) => avg > bv,
+                };
+                if better {
+                    best = Some((avg, a, b));
+                }
+            }
+        }
+        match best {
+            Some((v, a, b)) if v >= theta => {
+                let mut moved = clusters.remove(b);
+                clusters[a].append(&mut moved);
+                clusters[a].sort();
+            }
+            _ => break,
+        }
+    }
+    clusters.sort_by_key(|c| c[0]);
+    let mut out = vec![0usize; n];
+    for (ci, c) in clusters.iter().enumerate() {
+        for &i in c {
+            out[i] = ci;
+        }
+    }
+    out
+}
+
+/// 06 sec 5.3. `labels` are cluster ids, `phrases` the phrase counts, `intensity` permille.
+pub fn function_guess(labels: &[usize], phrases: &[usize], intensity: &[i64]) -> Vec<Option<&'static str>> {
+    let n = labels.len();
+    let mut out: Vec<Option<&'static str>> = vec![None; n];
+    if n == 0 {
+        return out;
+    }
+    let nl = labels.iter().max().map(|m| m + 1).unwrap_or(0);
+    let count = |l: usize| labels.iter().filter(|&&x| x == l).count();
+    let mean_int = |l: usize| {
+        let v: Vec<i64> = (0..n).filter(|&i| labels[i] == l).map(|i| intensity[i]).collect();
+        v.iter().sum::<i64>() as f64 / v.len().max(1) as f64
+    };
+    // chorus: largest count × mean intensity among labels occurring ≥ 2 times (first on ties)
+    let mut chorus = None;
+    let mut best = f64::NEG_INFINITY;
+    for l in 0..nl {
+        if count(l) >= 2 {
+            let sc = count(l) as f64 * mean_int(l);
+            if sc > best {
+                best = sc;
+                chorus = Some(l);
+            }
+        }
+    }
+    let mut sorted: Vec<i64> = intensity.to_vec();
+    sorted.sort();
+    let p25 = sorted[((sorted.len() - 1) as f64 * 0.25 + 0.5) as usize];
+    for i in 0..n {
+        if Some(labels[i]) == chorus {
+            out[i] = Some("chorus");
+        } else if i == 0 && phrases[0] <= 2 && count(labels[0]) == 1 && n > 1 {
+            out[i] = Some("intro");
+        } else if i == n - 1 && phrases[i] <= 2 && count(labels[i]) == 1 && n > 1 {
+            out[i] = Some("outro");
+        } else if intensity[i] < p25 && phrases[i] >= 2 {
+            out[i] = Some("breakdown");
+        }
+    }
+    // verse: the most frequent remaining label (first on ties)
+    let mut verse = None;
+    let mut vc = 0;
+    for l in 0..nl {
+        if Some(l) == chorus {
+            continue;
+        }
+        let c = (0..n).filter(|&i| labels[i] == l && out[i].is_none()).count();
+        if c > vc {
+            vc = c;
+            verse = Some(l);
+        }
+    }
+    for i in 0..n {
+        if out[i].is_none() && Some(labels[i]) == verse {
+            out[i] = Some("verse");
+        }
+    }
+    out
+}

@@ -4,7 +4,8 @@ resolver = "2"
 members = [
   "crates/mpe-ingest", "crates/mpe-beat","crates/mpe-core", "crates/mpe-physics", "crates/mpe-gen",
     "crates/mpe-tileset", "crates/mpe-score",
-    "crates/mpe-runtime", "crates/mpe-cli", "crates/mpe-wasm"]
+    "crates/mpe-runtime", "crates/mpe-cli", "crates/mpe-wasm",
+    "crates/mpe-structure", "crates/mpe-songgen"]
 
 [workspace.package]
 edition = "2021"
@@ -25,6 +26,8 @@ mpe-gen = { path = "crates/mpe-gen" }
 mpe-tileset = { path = "crates/mpe-tileset" }
 mpe-score = { path = "crates/mpe-score" }
 mpe-runtime = { path = "crates/mpe-runtime" }
+mpe-structure = { path = "crates/mpe-structure" }
+mpe-songgen = { path = "crates/mpe-songgen" }
 
 [profile.release]
 # Determinism: no fast-math exists in Rust; keep overflow checks so integer modules trap instead of wrapping silently.

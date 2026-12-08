@@ -16,7 +16,9 @@ commands:
   determinism-check <corpus-manifest>     print one 'kind name content_id' line per artifact
   bench-physics                           physics ticks per second on a sample level
   ingest <audio file>                     decode to canonical PCM; print AudioMeta and PCM hashes
-  analyze <audio file> [out.json]         ingest + classic beat analysis; print the BeatArtifact
+  analyze <audio file> [out.json] [structure.json]
+                                          ingest + classic beat analysis; print the BeatArtifact;
+                                          with a second path, also write the StructureArtifact
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
   fuzz-ingest <seconds> <seed> <out dir> <files...>
                                           mutate the files and fuzz the decoder (ING-08)
@@ -44,7 +46,7 @@ fn main() -> ExitCode {
         },
         Some("bench-physics") => cmd_bench_physics(),
         Some("analyze") => match args.get(1) {
-            Some(p) => cmd_analyze(p, args.get(2)),
+            Some(p) => cmd_analyze(p, args.get(2), args.get(3)),
             None => Err("analyze needs an audio file".into()),
         },
         Some("override") => match (args.get(1), args.get(2)) {
@@ -105,7 +107,9 @@ fn main() -> ExitCode {
 
 /// Fingerprints from every engine crate above core. Keep in sync with `mpe-wasm`.
 fn module_lines() -> Vec<(String, String)> {
-    mpe_physics::selftest::physics_lines()
+    let mut lines = mpe_physics::selftest::physics_lines();
+    lines.extend(mpe_structure::selftest::structure_lines());
+    lines
 }
 
 fn cmd_bench_physics() -> Result<(), String> {
@@ -205,7 +209,7 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
         println!("{line}");
     }
     for (id, bytes) in &audio {
-        for line in mpe_beat::selftest::audio_lines(id, bytes) {
+        for line in mpe_structure::selftest::audio_lines(id, bytes) {
             println!("{line}");
         }
     }
@@ -217,7 +221,7 @@ fn cmd_determinism(manifest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_analyze(path: &str, out: Option<&String>) -> Result<(), String> {
+fn cmd_analyze(path: &str, out: Option<&String>, st_out: Option<&String>) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
     let t0 = std::time::Instant::now();
     let ing = mpe_ingest::ingest_bytes(&bytes, Some(path));
@@ -229,6 +233,16 @@ fn cmd_analyze(path: &str, out: Option<&String>) -> Result<(), String> {
     let t2 = t0.elapsed().as_secs_f64() - t1;
     let a = r.value.ok_or_else(|| format!("{path}: {}", serde_json::to_string(&r.diags).unwrap()))?;
     eprintln!("{path}: decode {t1:.2} s, beats {t2:.2} s, tuning {:.1} cents", a.tuning_cents);
+    if let Some(so) = st_out {
+        let t3 = std::time::Instant::now();
+        let s = mpe_structure::analyze_structure(&ing.canonical, &a.artifact, &[]);
+        for d in &s.diags {
+            eprintln!("{path}: {} {}", d.code, d.message);
+        }
+        let st = s.value.ok_or_else(|| format!("{path}: {}", serde_json::to_string(&s.diags).unwrap()))?;
+        eprintln!("{path}: structure {:.2} s", t3.elapsed().as_secs_f64());
+        std::fs::write(so, serde_json::to_string(&st).unwrap()).map_err(|e| format!("{so}: {e}"))?;
+    }
     let text = serde_json::to_string(&a.artifact).unwrap();
     match out {
         Some(o) => std::fs::write(o, text).map_err(|e| format!("{o}: {e}")),

@@ -21,6 +21,7 @@ pub fn determinism_lines(fixtures_json: &str) -> Result<String, JsValue> {
         fixtures.push((name, pair[1].clone()));
     }
     let mut lines = mpe_physics::selftest::physics_lines();
+    lines.extend(mpe_structure::selftest::structure_lines());
     lines.extend(mpe_gen::selftest::gen_lines(&fixtures));
     lines.extend(mpe_score::selftest::score_lines(&fixtures));
     Ok(selftest::determinism_lines_with(lines, &fixtures).join("\n"))
@@ -69,7 +70,7 @@ pub fn ingest_report(bytes: &[u8], name: &str) -> String {
 /// Determinism lines for one audio file (same as `mpe-cli determinism-check`), joined by `\n`.
 #[wasm_bindgen]
 pub fn audio_lines(name: &str, bytes: &[u8]) -> String {
-    mpe_beat::selftest::audio_lines(name, bytes).join("\n")
+    mpe_structure::selftest::audio_lines(name, bytes).join("\n")
 }
 
 /// Determinism lines for one tileset package (same function the native CLI calls).
@@ -309,13 +310,15 @@ pub fn tap_clicks(t0_us: f64) -> Vec<f64> {
 pub struct Track {
     source: mpe_ingest::SourcePcm,
     beats: Value,
+    structure: Value,
     meta: Value,
     diags: Value,
 }
 
 #[wasm_bindgen]
 impl Track {
-    /// Decodes `bytes` (WAV, FLAC, MP3, Ogg Vorbis; 05 sec 2) and finds the beats.
+    /// Decodes `bytes` (WAV, FLAC, MP3, Ogg Vorbis; 05 sec 2), finds the beats (05) and the
+    /// structure (06).
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8], name: &str) -> Result<Track, JsValue> {
         let ing = mpe_ingest::ingest_bytes(bytes, Some(name));
@@ -328,7 +331,13 @@ impl Track {
             more.extend(a.as_array().cloned().unwrap_or_default());
         }
         let a = r.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
-        Ok(Track { source: ing.source, beats: a.artifact, meta: ing.meta, diags })
+        let s = mpe_structure::analyze_structure(&ing.canonical, &a.artifact, &[]);
+        if let (Some(d), Value::Array(more)) = (serde_json::to_value(&s.diags).ok(), &mut diags) {
+            more.extend(d.as_array().cloned().unwrap_or_default());
+        }
+        let structure =
+            s.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
+        Ok(Track { source: ing.source, beats: a.artifact, structure, meta: ing.meta, diags })
     }
     pub fn rate(&self) -> u32 {
         self.source.rate
@@ -349,18 +358,15 @@ impl Track {
     pub fn beats_json(&self) -> String {
         self.beats.to_string()
     }
+    pub fn structure_json(&self) -> String {
+        self.structure.to_string()
+    }
     pub fn meta_json(&self) -> String {
         self.meta.to_string()
     }
     pub fn diagnostics_json(&self) -> String {
         self.diags.to_string()
     }
-}
-
-/// The stand-in structure for a beat artifact until structure analysis lands (M6).
-#[wasm_bindgen]
-pub fn stand_in_structure(beats_json: &str) -> Result<String, JsValue> {
-    Ok(mpe_gen::synth::structure_from_beats(&parse(beats_json)?).to_string())
 }
 
 /// Generates and verifies a level (10). `tileset` (package bytes, may be empty) supplies the

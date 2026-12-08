@@ -1,6 +1,6 @@
-// Analysis and generator worker (13 sec 1): decode, beats, stand-in structure, generation and
+// Analysis and generator worker (13 sec 1): decode, beats, structure, generation and
 // verification run here so the main thread never blocks.
-import init, { Track, stand_in_structure, generate_level } from '../pkg/mpe_wasm.js';
+import init, { Track, generate_level } from '../pkg/mpe_wasm.js';
 
 const ready = init();
 let track = null;
@@ -13,7 +13,7 @@ self.onmessage = async (e) => {
       if (track) track.free();
       track = new Track(new Uint8Array(m.bytes), m.name);
       const beats = track.beats_json();
-      const structure = stand_in_structure(beats);
+      const structure = track.structure_json();
       const rate = track.rate();
       const channels = track.channels();
       const frames = track.frames();
