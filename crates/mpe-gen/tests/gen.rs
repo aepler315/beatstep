@@ -679,3 +679,81 @@ fn slow_fall_jump_table_stays_small() {
     let o = try_gen(&b, &s, &p);
     assert!(o.value.is_some(), "{:?}", o.diags);
 }
+
+/// 10 sec 3.4: consecutive actions in different rhythm groups are at least `Δmin` plus one beat
+/// apart, also where a stronger point at a group's start displaced the group before's last action
+/// (SPEC-NOTES 34d).
+#[test]
+fn group_break_holds_after_displacement() {
+    use mpe_gen::plan::{plan, PlanInputs, Shape, Song};
+    let mut checked = 0;
+    for bpm in [60, 66, 72, 90, 120, 128, 150, 174] {
+        for seed in 0..6u64 {
+            let n = 128;
+            let b = synth_beats(bpm, n, seed * 1000 + bpm as u64, &[]);
+            let s = synth_structure(n, "ABAB", 2, &[]);
+            let song = Song::from_beats(&b);
+            for d in 1..=5u8 {
+                let diff = mpe_gen::difficulty(d);
+                let shape = Shape::unbound(&diff);
+                let pl = plan(&PlanInputs { song: &song, structure: &s, diff, plan_key: "sha256:00", shape });
+                for w in pl.actions.windows(2) {
+                    let (q, p) = (w[0].p, w[1].p);
+                    let need =
+                        if q.phrase != p.phrase { pl.min_spacing + song.beat_ticks(p.beat) } else { pl.min_spacing };
+                    assert!(
+                        p.tick - q.tick >= need,
+                        "{bpm} BPM seed {seed} d{d}: actions at {} and {} are {} ticks apart, need {need}",
+                        q.tick,
+                        p.tick,
+                        p.tick - q.tick
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1000);
+}
+
+/// 10 sec 4.4, 12 sec 3: a free region inside a judged section gets a `free_play` zone around its
+/// actions, and the section's other columns stay judged (SPEC-NOTES 34c).
+#[test]
+fn free_region_inside_judged_section_is_a_free_zone() {
+    let n = 128;
+    let b = synth_beats(120, n, 9, &[(100, 116)]);
+    let s = synth_structure(n, "ABCB", 2, &[]);
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    for d in [2u8, 3, 4] {
+        let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, 0));
+        assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
+        let zones = o.level["zones"].as_array().unwrap();
+        // Zones tile the level in order, each section's zones carry its metadata.
+        let mut at = 0;
+        for z in zones {
+            assert_eq!(z["tx0"].as_i64().unwrap(), at, "d{d}: zones leave a hole or overlap");
+            at = z["tx1"].as_i64().unwrap();
+            let si = z["section"].as_u64().unwrap() as usize;
+            assert_eq!(z["label"], o.plan.sections[si].label.as_str());
+            assert_eq!(z["intensity"], o.plan.sections[si].intensity);
+        }
+        assert_eq!(at, o.level["grid"]["width"].as_i64().unwrap(), "d{d}: zones end at the level's width");
+        let sections: Vec<u64> = zones.iter().map(|z| z["section"].as_u64().unwrap()).collect();
+        assert_eq!(sections, [0, 1, 2, 3, 3, 3], "d{d}: section 3 splits around the free region");
+        let flags: Vec<bool> = zones.iter().map(|z| z["free_play"] == true).collect();
+        assert_eq!(flags, [false, false, false, false, true, false], "d{d}");
+        let runner = mpe_gen::world::Runner::new(&p, o.plan.start_tick, mpe_gen::SPAWN_X);
+        let mut free = 0;
+        for a in &o.plan.actions {
+            let c = runner.col(a.p.tick);
+            let z = zones
+                .iter()
+                .find(|z| z["tx0"].as_i64().unwrap() <= c && c < z["tx1"].as_i64().unwrap())
+                .unwrap_or_else(|| panic!("d{d}: action at column {c} is in no zone"));
+            assert_eq!(z["free_play"] == true, a.p.free, "d{d}: action at tick {} in the wrong zone", a.p.tick);
+            free += usize::from(a.p.free);
+        }
+        assert!(free > 0, "d{d}: the free region gets obstacles");
+    }
+}

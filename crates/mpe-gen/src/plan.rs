@@ -690,19 +690,23 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     grid_ticks.dedup();
     // Global spacing and one beat of flat running between groups.
     let mut acts: Vec<(Point, usize)> = Vec::new();
+    // A point displaces the actions it is too close to only when it outranks every one of them;
+    // each pop leaves a new predecessor, which is checked in turn (SPEC-NOTES 34d).
+    let beat = |p: &Point| song.beat_ticks(p.beat);
     for (p, s) in chosen {
-        if let Some(&(q, _)) = acts.last() {
-            let beat = song.beat_ticks(p.beat);
-            let need = if q.phrase != p.phrase { min_spacing + beat } else { min_spacing };
-            if p.tick - q.tick < need {
-                if p.sal > q.sal {
-                    acts.pop();
-                } else {
-                    continue;
-                }
+        let mut keep = Some(acts.len());
+        while let Some(k) = keep.filter(|&k| k > 0) {
+            let q = acts[k - 1].0;
+            let need = if q.phrase != p.phrase { min_spacing + beat(&p) } else { min_spacing };
+            if p.tick - q.tick >= need {
+                break;
             }
+            keep = if p.sal > q.sal { Some(k - 1) } else { None };
         }
-        acts.push((p, s));
+        if let Some(k) = keep {
+            acts.truncate(k);
+            acts.push((p, s));
+        }
     }
     // Motifs (10 sec 3.5).
     let w = inp.shape.weights;
