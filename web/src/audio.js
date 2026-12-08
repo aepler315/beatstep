@@ -133,14 +133,36 @@ export class Player {
     }, seconds * 1000);
   }
 
-  /** A one-shot sound (tileset sfx). */
+  /** A one-shot sound (tileset sfx). Resolves once it has played to its end. */
   async blip(bytes) {
     if (!bytes || !bytes.length) return;
     const b = await this.ctx.decodeAudioData(bytes.slice().buffer);
     const s = this.ctx.createBufferSource();
     s.buffer = b;
     s.connect(this.ctx.destination);
+    const ended = new Promise((resolve) => {
+      s.onended = resolve;
+    });
     s.start();
+    await ended;
+  }
+
+  /**
+   * Ends the session's audio: stops the song now, plays `bytes` (the goal sound, 13 sec 5) if
+   * given, and closes the context only once that sound has finished.
+   */
+  async finish(bytes) {
+    this.stop();
+    try {
+      await this.blip(bytes);
+    } catch {
+      /* a sound that does not decode is skipped */
+    }
+    try {
+      await this.ctx.close();
+    } catch {
+      /* already closed */
+    }
   }
 }
 

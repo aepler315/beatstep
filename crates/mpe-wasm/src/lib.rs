@@ -204,6 +204,7 @@ impl Game {
     }
 
     /// A button state (`1` left, `2` right, `4` jump) heard at corrected song time `song_us`.
+    /// A death found while rolling back to apply it comes back from the next `frame`.
     pub fn input(&mut self, song_us: f64, buttons: u32) -> bool {
         self.s.input(song_us as i64, buttons as i64)
     }

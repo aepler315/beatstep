@@ -2,7 +2,7 @@
 // else goes over the network unless the player asks for it.
 // The name carries a digest of the shell's source files (tools/web/sw-cache.test.mjs gives it), so
 // a changed shell changes this file and installs replace the cache.
-const CACHE = 'beatstep-shell-c67a9db0e9b8';
+const CACHE = 'beatstep-shell-04853c8b7ca7';
 const SHELL = [
   './',
   'index.html',
