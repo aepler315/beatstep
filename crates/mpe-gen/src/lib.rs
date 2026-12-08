@@ -435,11 +435,43 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
             Some(n) => runner.col(sample_to_tick(n.start_sample)).clamp(0, width),
             None => width,
         };
-        let mut z = json!({"tx0": tx0, "tx1": tx1.max(tx0), "section": i, "label": s.label, "intensity": s.intensity});
-        if s.free_play {
-            z["free_play"] = json!(true);
+        let tx1 = tx1.max(tx0);
+        // A free region inside a judged section gets zones of its own flagged `free_play`, with the
+        // section's metadata (10 sec 4.4, 12 sec 3; SPEC-NOTES 34c).
+        let mut free_cols: Vec<(i64, i64)> = Vec::new();
+        if !s.free_play {
+            for &(a, b) in &song.free_regions {
+                let (a, b) = (a.max(s.start_sample), b.min(s.end_sample));
+                if b <= a {
+                    continue;
+                }
+                let ca = if a == s.start_sample { tx0 } else { runner.col(sample_to_tick(a)).clamp(tx0, tx1) };
+                let cb = if b == s.end_sample { tx1 } else { runner.col(sample_to_tick(b)).clamp(tx0, tx1) };
+                match free_cols.last_mut() {
+                    Some(last) if ca <= last.1 => last.1 = last.1.max(cb),
+                    _ if cb > ca => free_cols.push((ca, cb)),
+                    _ => {}
+                }
+            }
         }
-        zones.push(z);
+        let zone = |a: i64, b: i64, free: bool| {
+            let mut z = json!({"tx0": a, "tx1": b, "section": i, "label": s.label, "intensity": s.intensity});
+            if free {
+                z["free_play"] = json!(true);
+            }
+            z
+        };
+        let mut cur = tx0;
+        for &(ca, cb) in &free_cols {
+            if ca > cur {
+                zones.push(zone(cur, ca, false));
+            }
+            zones.push(zone(ca, cb, true));
+            cur = cb;
+        }
+        if cur < tx1 || free_cols.is_empty() {
+            zones.push(zone(cur, tx1, s.free_play));
+        }
         let first_sample = if song.n() > 0 { song.beats[s.start_beat.min(song.n() - 1)] } else { 0 };
         let c = runner.col(sample_to_tick(first_sample)).max(0);
         let spot = (c..width).find(|&x| st.cols[x as usize].top.is_some() && !st.cols[x as usize].hazard);

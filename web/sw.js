@@ -2,7 +2,7 @@
 // else goes over the network unless the player asks for it.
 // The name carries a digest of the shell's source files (tools/web/sw-cache.test.mjs gives it), so
 // a changed shell changes this file and installs replace the cache.
-const CACHE = 'beatstep-shell-4cef86d95d26';
+const CACHE = 'beatstep-shell-67d629c3df7f';
 const SHELL = [
   './',
   'index.html',
@@ -18,6 +18,7 @@ const SHELL = [
   'src/worker.js',
   'src/tilesets.js',
   'src/timemap.js',
+  'src/epochs.js',
   'pkg/mpe_wasm.js',
   'pkg/mpe_wasm_bg.wasm',
   'assets/default.mptiles',
