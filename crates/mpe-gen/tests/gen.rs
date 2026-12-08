@@ -854,3 +854,31 @@ fn free_region_inside_judged_section_is_a_free_zone() {
         assert!(free > 0, "d{d}: the free region gets obstacles");
     }
 }
+
+/// An accepted profile whose jump rises for 2^24 ticks: refused with `GEN_PHYSICS_LIMIT` before
+/// any table or plan is built, where the hold search used to run for hours (SPEC-NOTES 34e).
+#[test]
+fn gen_refuses_physics_past_the_hold_limit() {
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.gravity_up_tps2 = "0".into();
+    spec.jump_height_tiles = "1000000000000".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    assert_eq!(mpe_physics::full_hold_ticks(&p), 16_777_216);
+    let s = synth_structure(8, "A", 2, &[]);
+    let b = synth_beats(120, 8, 1, &[]);
+    let t = std::time::Instant::now();
+    let o = try_gen(&b, &s, &p);
+    assert!(o.value.is_none() && o.diags.iter().any(|d| d.code == "GEN_PHYSICS_LIMIT"), "{:?}", o.diags);
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    // A beatless song reaches the same check.
+    let none = serde_json::json!({"schema": "mpe.beats/1", "audio": {"canonical_frames": 10 * 22050}, "beats": []});
+    let o = try_gen(&none, &synth_structure(0, "", 1, &[]), &p);
+    assert!(o.value.is_none() && o.diags.iter().any(|d| d.code == "GEN_PHYSICS_LIMIT"), "{:?}", o.diags);
+    // Just inside the limit still builds.
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.gravity_up_tps2 = "10".into();
+    spec.jump_height_tiles = "120".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    assert!(mpe_physics::full_hold_ticks(&p) <= mpe_gen::MAX_FULL_HOLD_TICKS);
+    assert!(try_gen(&b, &s, &p).value.is_some());
+}

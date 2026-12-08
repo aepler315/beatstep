@@ -23,7 +23,7 @@ const state = {
   song: null, // { name, beats, structure, rate, channels, frames, pcm, pcm0: the decoded PCM before any share's warp, imported }
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
-  difficulty: 3, // of the current level
+  recipe: null, // { tileset, tilesetUrl, difficulty } the current level was generated with
   shared: null, // an imported share that did not match this file
   game: null,
   stopSession: null, // ends the running play session (loop, controls, audio)
@@ -97,6 +97,9 @@ $('file').addEventListener('change', async (e) => {
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
     epochs.analysisChanged();
+    // a level for the previous song may have come back meanwhile
+    $('play').disabled = true;
+    $('share').disabled = true;
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
@@ -112,6 +115,9 @@ async function generate() {
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
   const current = epochs.generation();
+  // the recipe goes with the level: a tileset loaded while this is out must not end up in a
+  // share of this level (its physics and rules would rebuild other terrain)
+  const recipe = { tileset: state.tileset, tilesetUrl: state.tilesetUrl, difficulty: d };
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
   // built from beats that are no longer the song's (a share's analysis was installed, or a new
   // song analysed, while it was out): its terrain would not match the beats and audio played
@@ -123,7 +129,7 @@ async function generate() {
   }
   endSession();
   state.level = out;
-  state.difficulty = d;
+  state.recipe = recipe;
   showLevel(out);
 }
 $('difficulty').addEventListener('change', generate);
@@ -142,19 +148,20 @@ function showLevel(out) {
 // ---- level shares (13 sec 6): the file holds the analysis and the recipe, never audio ----
 
 $('share').addEventListener('click', async () => {
-  if (!state.song || !state.level || state.song.imported) return;
+  const { song, level, recipe } = state;
+  if (!song || !level || !recipe || song.imported) return;
   try {
     const r = await ask({
       type: 'share_export',
-      level: JSON.stringify(state.level.level),
-      tileset: state.tileset ? state.tileset.slice() : [],
-      tilesetUrl: state.tilesetUrl,
-      difficulty: state.difficulty,
-      title: state.song.name.replace(/\.[^.]*$/, ''),
+      level: JSON.stringify(level.level),
+      tileset: recipe.tileset ? recipe.tileset.slice() : [],
+      tilesetUrl: recipe.tilesetUrl,
+      difficulty: recipe.difficulty,
+      title: song.name.replace(/\.[^.]*$/, ''),
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([r.bytes], { type: 'application/gzip' }));
-    a.download = `${state.song.name.replace(/\.[^.]*$/, '')}.mpshare`;
+    a.download = `${song.name.replace(/\.[^.]*$/, '')}.mpshare`;
     a.click();
     status(`Share saved (${Math.round(r.bytes.length / 1024)} KB). It holds no audio; the friend needs their own copy of the song.`);
   } catch (err) {
@@ -175,6 +182,7 @@ function useShared(out, map) {
   state.song.structure = JSON.stringify(out.structure);
   state.song.imported = true;
   state.level = out;
+  state.recipe = null;
   showLevel(out);
   return true;
 }
@@ -401,7 +409,8 @@ function showReport(rep, replay) {
   $('replay').href = URL.createObjectURL(blob);
 }
 
-async function useTileset(r) {
+// `url`: the https:// address it was fetched from, kept in shares ('' for a file).
+async function useTileset(r, url) {
   const warn = (r.diagnostics || []).filter((d) => d.level !== 'info').map((d) => d.code);
   if (!r.ok) {
     status(`That tileset was not used: ${warn.join(', ') || 'it did not load'}.`);
@@ -410,6 +419,7 @@ async function useTileset(r) {
   endSession();
   if (state.view) state.view.free();
   state.tileset = r.bytes;
+  state.tilesetUrl = url;
   state.view = new TilesetView(r.bytes);
   // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
   // as in a shared level with hazards on a tileset that allows none
@@ -422,9 +432,8 @@ async function useTileset(r) {
 $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  state.tilesetUrl = '';
   try {
-    await useTileset(await accept(new Uint8Array(await f.arrayBuffer())));
+    await useTileset(await accept(new Uint8Array(await f.arrayBuffer())), '');
   } catch (err) {
     status(`Could not read the tileset: ${err.message || err}`);
   }
@@ -432,8 +441,7 @@ $('tsfile').addEventListener('change', async (e) => {
 $('tsfetch').addEventListener('click', async () => {
   try {
     const url = $('tsurl').value.trim();
-    await useTileset(await fetchTileset(url));
-    state.tilesetUrl = url;
+    await useTileset(await fetchTileset(url), url);
   } catch (err) {
     status(`Could not fetch the tileset: ${err.message || err}`);
   }

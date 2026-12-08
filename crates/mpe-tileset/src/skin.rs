@@ -356,8 +356,15 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
             let Some(base) = role_tile(ts, role, z.as_deref()) else { continue };
             let key = match base.autotile.as_ref().and_then(|g| ts.autotile.get(g)) {
                 Some(grp) => {
+                    // A variant with no frames or atlas image counts as missing (11 sec 6).
+                    let ok = |k: &&String| ts.tile(k).is_some_and(|t| ts.drawable(t));
                     let m = autotile::mask(&g, col, ty, grp.mode);
-                    grp.map.get(&m).or_else(|| grp.map.get(&0)).cloned().unwrap_or_else(|| base.key.clone())
+                    grp.map
+                        .get(&m)
+                        .filter(ok)
+                        .or_else(|| grp.map.get(&0).filter(ok))
+                        .cloned()
+                        .unwrap_or_else(|| base.key.clone())
                 }
                 None => base.key.clone(),
             };
