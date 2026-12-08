@@ -151,3 +151,91 @@ fn beat09_tempo_double_stops_at_the_beat_budget() {
     let b = ints(&a["beats"]);
     assert!(b.windows(2).all(|w| w[0] < w[1]));
 }
+
+/// Downbeats after `tempo_halve`, found the slow way: the nearest kept beat by a full scan,
+/// the earlier on ties.
+fn halve_reference(beats: &[i64], down: &[i64], phase: usize) -> Vec<i64> {
+    let kept: Vec<i64> = beats.iter().copied().skip(phase).step_by(2).collect();
+    let mut d: Vec<i64> = down
+        .iter()
+        .filter_map(|&x| {
+            let t = *beats.get(x as usize)?;
+            let mut best: Option<(u64, usize)> = None;
+            for (j, &k) in kept.iter().enumerate() {
+                let dist = k.abs_diff(t);
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, j));
+                }
+            }
+            best.map(|(_, j)| j as i64)
+        })
+        .collect();
+    d.sort();
+    d.dedup();
+    d
+}
+
+#[test]
+fn beat09_tempo_halve_maps_downbeats_like_a_full_scan() {
+    let mut seed = 0x2545_f491u32;
+    let mut rnd = |m: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % m
+    };
+    for case in 0..300 {
+        let n = 1 + rnd(40) as usize;
+        let mut beats = Vec::with_capacity(n);
+        let mut t = rnd(1000) as i64;
+        for _ in 0..n {
+            beats.push(t);
+            t += 1 + rnd(if case % 3 == 0 { 3 } else { 900 }) as i64;
+        }
+        let down: Vec<i64> = (0..n as i64).filter(|_| rnd(3) == 0).collect();
+        for phase in 0..2 {
+            let art = json!({ "beats": beats, "beat_confidence": [], "beat_intensity": [], "downbeats": down,
+                              "onsets": [], "free_regions": [], "diagnostics": [] });
+            let ovr = json!({ "schema": "mpe.override/1", "ops": [{ "op": "tempo_halve", "phase": phase }] });
+            let out = apply(&art, &ovr).value.unwrap();
+            assert_eq!(
+                ints(&out["downbeats"]),
+                halve_reference(&beats, &down, phase as usize),
+                "case {case} phase {phase}"
+            );
+        }
+    }
+}
+
+#[test]
+fn beat09_halving_many_downbeats_is_quick() {
+    // Seventeen doublings and a one-beat meter give 131 073 downbeats; halving used to compare
+    // each with every kept beat (about 8.6 billion steps).
+    let mut ops = vec![json!({ "op": "tempo_double" }); 17];
+    ops.push(json!({ "op": "set_meter", "meter": 1 }));
+    ops.push(json!({ "op": "tempo_halve" }));
+    let art = json!({ "beats": [0, 1i64 << 40], "beat_confidence": [], "beat_intensity": [], "downbeats": [0],
+                      "onsets": [], "free_regions": [], "diagnostics": [] });
+    let start = std::time::Instant::now();
+    let out = apply(&art, &json!({ "schema": "mpe.override/1", "ops": ops })).value.unwrap();
+    assert_eq!(ints(&out["beats"]).len(), 65_537);
+    assert_eq!(ints(&out["downbeats"]).len(), 65_537);
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+#[test]
+fn beat09_samples_near_the_i64_limits_do_not_overflow() {
+    let art = json!({ "beats": [i64::MAX - 1, i64::MAX], "beat_confidence": [], "beat_intensity": [],
+                      "downbeats": [0], "onsets": [[i64::MAX, 1]], "free_regions": [[i64::MAX - 5, i64::MAX]],
+                      "diagnostics": [] });
+    let ops = json!([
+        { "op": "tempo_double" },
+        { "op": "nudge_all", "samples": i64::MAX },
+        { "op": "shift_downbeat", "beats": i64::MAX },
+        { "op": "set_meter", "meter": i64::MAX },
+        { "op": "tempo_halve" },
+        { "op": "nudge_all", "samples": i64::MIN },
+    ]);
+    let out = apply(&art, &json!({ "schema": "mpe.override/1", "ops": ops }));
+    assert!(out.value.is_some());
+}

@@ -68,10 +68,13 @@ impl Level {
         let empty = Vec::new();
         let zones = v["zones"].as_array().unwrap_or(&empty);
         // Every section has a zone, so a section index past the zone count names none.
-        let n_sec = zones.iter().filter_map(|z| z["section"].as_u64()).max().map(|m| m as usize + 1).unwrap_or(0);
-        if n_sec > zones.len() {
-            return Err(format!("level: zone section {} is past the number of zones", n_sec - 1));
+        // Compared while still u64, before narrowing or adding one: `u64::MAX + 1` overflowed and
+        // `as usize` wraps on wasm32 (SPEC-NOTES 57h).
+        let max_sec = zones.iter().filter_map(|z| z["section"].as_u64()).max();
+        if let Some(m) = max_sec.filter(|&m| m >= zones.len() as u64) {
+            return Err(format!("level: zone section {m} is past the number of zones"));
         }
+        let n_sec = max_sec.map(|m| m as usize + 1).unwrap_or(0);
         // A section is free play only when every zone of it is: a judged section with a free
         // region inside gets a free zone of its own (SPEC-NOTES 34c), whose actions carry no
         // `subdivision` and so go unjudged below, while the rest of the section stays judged.
@@ -86,7 +89,8 @@ impl Level {
         let mut actions = Vec::new();
         for a in v["actions"].as_array().unwrap_or(&empty) {
             let jump = a["kind"].as_str() == Some("jump");
-            let section = int(a, "section")? as usize;
+            let section =
+                usize::try_from(int(a, "section")?).map_err(|_| "level: action section is out of range".to_string())?;
             let free = section_free.get(section).copied().unwrap_or(false) || a.get("subdivision").is_none();
             actions.push(Action {
                 tick: int(a, "tick")?,
