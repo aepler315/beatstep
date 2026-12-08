@@ -43,6 +43,42 @@ fn beat11_hash_check_and_fallback() {
     assert_eq!(asked.value.unwrap().artifact["beats"], classic.value.unwrap().artifact["beats"]);
 }
 
+/// A tampered header whose shape multiplies past `usize` (or whose header length runs past
+/// the address space on 32-bit targets) is a parse error, not an overflow panic.
+#[test]
+fn overflowing_tensor_shapes_are_an_error_not_a_panic() {
+    let file = |shape: serde_json::Value, offset: serde_json::Value| {
+        let head = serde_json::json!({
+            "schema": "mpe.nn-weights/1",
+            "model": "beat_this",
+            "name": "tampered",
+            "tensors": [{ "name": "w", "shape": shape, "offset": offset }],
+        })
+        .to_string();
+        let mut b = weights::MAGIC.to_vec();
+        b.extend(1u32.to_le_bytes());
+        b.extend((head.len() as u32).to_le_bytes());
+        b.extend(head.as_bytes());
+        while b.len() % 4 != 0 {
+            b.push(0);
+        }
+        b.extend([0u8; 16]);
+        b
+    };
+    for (shape, offset) in [
+        (serde_json::json!([u64::MAX, 2]), serde_json::json!(0)),
+        (serde_json::json!([1u64 << 32, 1u64 << 32, 1u64 << 32]), serde_json::json!(0)),
+        (serde_json::json!([2]), serde_json::json!(u64::MAX)),
+    ] {
+        let e = weights::Weights::parse(&file(shape.clone(), offset.clone())).err();
+        assert!(e.is_some(), "{shape} at {offset} was accepted");
+    }
+    assert!(weights::Weights::parse(&file(serde_json::json!([2, 2]), serde_json::json!(0))).is_ok());
+    let mut long = file(serde_json::json!([1]), serde_json::json!(0));
+    long[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(weights::Weights::parse(&long).is_err(), "a header length past the file is an error");
+}
+
 #[test]
 fn mel_front_end() {
     let (t, m) = nn::mel::log_mel(&clicks(2.0, 120.0));

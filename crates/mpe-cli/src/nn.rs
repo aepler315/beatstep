@@ -24,12 +24,23 @@ pub fn load(path: &str) -> Result<nn::BeatThis, String> {
     nn::BeatThis::from_weights(&w)
 }
 
-/// The model named by `MPE_NN_WEIGHTS`, if set.
-pub fn from_env() -> Result<Option<nn::BeatThis>, String> {
-    match std::env::var("MPE_NN_WEIGHTS") {
-        Ok(p) if !p.is_empty() => load(&p).map(Some),
-        _ => Ok(None),
+/// The beat tier `analyze` asks for and its model (05 sec 7, BEAT-11). With no weights file the
+/// classic tier. With one, the neural tier; a file that cannot be loaded (unreadable, cut short,
+/// wrong hash) is still refused, but only with a warning: the model is `None`, so
+/// `analyze_beats_with` uses the classic result with `BEAT_NN_UNAVAILABLE` (warn, don't block).
+pub fn tier_for(weights: Option<&str>) -> (mpe_beat::Tier, Option<nn::BeatThis>, Option<String>) {
+    match weights {
+        Some(p) if !p.is_empty() => match load(p) {
+            Ok(m) => (mpe_beat::Tier::Neural, Some(m), None),
+            Err(e) => (mpe_beat::Tier::Neural, None, Some(format!("the neural weights were refused: {e}"))),
+        },
+        _ => (mpe_beat::Tier::Classic, None, None),
     }
+}
+
+/// `tier_for` the file named by `MPE_NN_WEIGHTS`, if set.
+pub fn tier_from_env() -> (mpe_beat::Tier, Option<nn::BeatThis>, Option<String>) {
+    tier_for(std::env::var("MPE_NN_WEIGHTS").ok().as_deref())
 }
 
 /// `nn-random-weights <out.mpnn> [stem head dim layers seed]`

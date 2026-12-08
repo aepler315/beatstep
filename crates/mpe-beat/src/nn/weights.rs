@@ -40,12 +40,13 @@ impl Weights {
             return Err("unknown weights format version".into());
         }
         let hl = u32_at(8)? as usize;
-        let head = bytes.get(12..12 + hl).ok_or("the weights header is cut short")?;
+        let head_end = 12usize.checked_add(hl).ok_or("the weights header is cut short")?;
+        let head = bytes.get(12..head_end).ok_or("the weights header is cut short")?;
         let h: Value = serde_json::from_slice(head).map_err(|e| format!("weights header: {e}"))?;
         if h["schema"] != "mpe.nn-weights/1" || h["model"] != "beat_this" {
             return Err("the weights file is not a Beat This model".into());
         }
-        let start = (12 + hl).div_ceil(4) * 4;
+        let start = head_end.div_ceil(4) * 4;
         let data = bytes.get(start..).ok_or("no tensor data")?;
         let n_vals = data.len() / 4;
         let mut tensors = BTreeMap::new();
@@ -55,10 +56,14 @@ impl Weights {
                 .as_array()
                 .ok_or("tensor without a shape")?
                 .iter()
-                .map(|v| v.as_u64().map(|x| x as usize).ok_or("bad shape"))
+                .map(|v| v.as_u64().and_then(|x| usize::try_from(x).ok()).ok_or("bad shape"))
                 .collect::<Result<_, _>>()?;
-            let off = t["offset"].as_u64().ok_or("tensor without an offset")? as usize;
-            let len: usize = shape.iter().product();
+            let off = t["offset"].as_u64().and_then(|x| usize::try_from(x).ok()).ok_or("tensor without an offset")?;
+            // checked: a tampered shape must be an error, not an overflow panic
+            let len = shape
+                .iter()
+                .try_fold(1usize, |n, &d| n.checked_mul(d))
+                .ok_or_else(|| format!("tensor {name} has more values than any file can hold"))?;
             if off.checked_add(len).is_none_or(|e| e > n_vals) {
                 return Err(format!("tensor {name} runs past the end of the file"));
             }

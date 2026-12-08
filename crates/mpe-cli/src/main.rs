@@ -267,9 +267,11 @@ fn cmd_analyze(path: &str, out: Option<&String>, st_out: Option<&String>) -> Res
         return Err(format!("{path}: {}", serde_json::to_string(&ing.diags).unwrap()));
     };
     // MPE_NN_WEIGHTS=<file.mpnn> selects the neural tier (05 sec 7); classic stays the default.
-    let model = nn::from_env()?;
-    let params =
-        mpe_beat::BeatParams { tier: if model.is_some() { mpe_beat::Tier::Neural } else { mpe_beat::Tier::Classic } };
+    let (tier, model, refused) = nn::tier_from_env();
+    if let Some(w) = refused {
+        eprintln!("{path}: warning: {w}");
+    }
+    let params = mpe_beat::BeatParams { tier };
     let r = mpe_beat::analyze_beats_with(&ing.canonical, &params, model.as_ref());
     for d in &r.diags {
         eprintln!("{path}: {} {}", d.code, d.message);
@@ -540,5 +542,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(b1["audio"]["file_sha256"], want.as_str());
         assert_eq!(b1["id"], b2["id"]);
+    }
+
+    /// BEAT-11: weights that cannot be loaded are refused with a warning, and `analyze` still
+    /// gives the classic result with `BEAT_NN_UNAVAILABLE` instead of failing.
+    #[test]
+    fn unloadable_weights_fall_back_to_the_classic_result() {
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("cut.mpnn");
+        std::fs::write(&junk, b"MPNN\x01\x00\x00\x00").unwrap();
+        let missing = dir.join("missing.mpnn");
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let classic = mpe_beat::analyze_beats(&a, &mpe_beat::BeatParams { tier: mpe_beat::Tier::Classic });
+        let want = serde_json::to_value(&classic.value.unwrap().artifact).unwrap();
+        for p in [&junk, &missing] {
+            let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+            assert_eq!(tier, mpe_beat::Tier::Neural);
+            assert!(model.is_none());
+            assert!(refused.is_some_and(|w| w.contains("refused")), "{p:?}");
+            let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+            assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"), "{p:?}");
+            let got = serde_json::to_value(&r.value.expect("classic result").artifact).unwrap();
+            assert_eq!(got["tier"], "classic");
+            for k in ["beats", "downbeats", "onsets", "tempo_bpm_milli"] {
+                assert_eq!(got[k], want[k], "{k}");
+            }
+        }
+        assert_eq!(nn::tier_for(None).0, mpe_beat::Tier::Classic);
+        assert_eq!(nn::tier_for(Some("")).0, mpe_beat::Tier::Classic);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

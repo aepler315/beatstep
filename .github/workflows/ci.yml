@@ -104,8 +104,8 @@ jobs:
           wasm-bindgen --target nodejs --out-dir target/wasm-node-simd target/simd/wasm32-unknown-unknown/release/mpe_wasm.wasm
           node tools/wasm/determinism-node.mjs target/wasm-node-simd corpus/manifest.json > det-wasm32-simd.txt
           diff -u det-wasm32-node.txt det-wasm32-simd.txt
-          node tools/wasm/nn-bench.mjs target/wasm-node 10
-          node tools/wasm/nn-bench.mjs target/wasm-node-simd 10
+          node tools/wasm/nn-bench.mjs target/wasm-node 30
+          node tools/wasm/nn-bench.mjs target/wasm-node-simd 30
       - uses: actions/upload-artifact@v4
         with:
           name: det-wasm32-node
@@ -165,11 +165,15 @@ jobs:
         run: python3 -I tools/nn/reference.py "$RUNNER_TEMP/rand.mpnn" "$RUNNER_TEMP/pcm.f32" "$RUNNER_TEMP/act.json"
       - name: Checkpoint converter round trip through a torch-layout checkpoint
         run: python3 -I tools/nn/convert_beat_this.py --self-test "$RUNNER_TEMP/rand.mpnn"
-      - name: A weights file with the wrong hash is refused (BEAT-11)
+      - name: A weights file with the wrong hash is refused and the classic result is used (BEAT-11)
         run: |
-          if MPE_NN_WEIGHTS="$RUNNER_TEMP/rand.mpnn" MPE_NN_SHA256=0000 target/release/mpe-cli analyze "$RUNNER_TEMP/pulse/meter_3_kit.wav" > /dev/null; then
-            echo "a wrong hash was accepted"; exit 1
-          fi
+          W="$RUNNER_TEMP/pulse/meter_3_kit.wav"
+          MPE_NN_WEIGHTS="$RUNNER_TEMP/rand.mpnn" MPE_NN_SHA256=0000 target/release/mpe-cli analyze "$W" > "$RUNNER_TEMP/wrong.json" 2> "$RUNNER_TEMP/wrong.log"
+          cat "$RUNNER_TEMP/wrong.log"
+          grep -q "neural weights were refused" "$RUNNER_TEMP/wrong.log" || { echo "a wrong hash was accepted"; exit 1; }
+          grep -q BEAT_NN_UNAVAILABLE "$RUNNER_TEMP/wrong.log"
+          target/release/mpe-cli analyze "$W" > "$RUNNER_TEMP/classic.json"
+          python3 -I -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); assert a["tier"]=="classic" and all(a[k]==b[k] for k in ("beats","downbeats","onsets")), "not the classic result"' "$RUNNER_TEMP/wrong.json" "$RUNNER_TEMP/classic.json"
 
   fingerprint-eval:
     name: fingerprint, version and alignment reports (FP-03..07, ALN-03)
