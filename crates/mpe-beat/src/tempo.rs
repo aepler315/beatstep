@@ -17,7 +17,9 @@ pub fn prior(tau: f64) -> f64 {
     dmath::exp(-0.5 * z * z)
 }
 
-/// Window start frames. A song shorter than one window gets one window over all of it.
+/// Window start frames. A song shorter than one window gets one window over all of it. When
+/// the hop leaves frames after the last window, one more window ends on the last frame, so the
+/// tail (up to two seconds) counts for energy and tempo (SPEC-NOTES 24j).
 pub fn windows(nf: usize) -> Vec<(usize, usize)> {
     if nf <= WIN {
         return vec![(0, nf)];
@@ -27,6 +29,9 @@ pub fn windows(nf: usize) -> Vec<(usize, usize)> {
     while s + WIN <= nf {
         v.push((s, s + WIN));
         s += WIN_HOP;
+    }
+    if v.last().is_some_and(|&(_, e)| e < nf) {
+        v.push((nf - WIN, nf));
     }
     v
 }
@@ -206,4 +211,30 @@ fn local_period(wins: &[(usize, usize)], acfs: &[Option<Vec<f32>>], p: f64, nf: 
             med[j] + (med[j + 1] - med[j]) * t
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_window_ends_on_the_last_frame() {
+        for nf in [WIN, WIN + 1, 850, WIN + WIN_HOP, WIN + WIN_HOP + 1, 5000] {
+            let w = windows(nf);
+            assert_eq!(w.last().unwrap().1, nf, "{nf}");
+            assert!(w.iter().all(|&(s, e)| e - s == WIN.min(nf)), "{nf}");
+        }
+    }
+
+    #[test]
+    fn onsets_only_in_the_tail_still_count() {
+        // 850 frames with clicks at 710, 750, 790 and 830: the hop's only window is [0, 689).
+        let mut o = vec![0.0f32; 850];
+        for f in [710, 750, 790, 830] {
+            o[f] = 1.0;
+        }
+        let t = estimate(&o);
+        assert!(t.has_energy);
+        assert!((t.period - 40.0).abs() < 1.0, "{}", t.period);
+    }
 }
