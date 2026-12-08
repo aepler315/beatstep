@@ -246,6 +246,36 @@ fn ts04_bombs_traversal_nesting() {
 }
 
 #[test]
+fn truncated_eocd_is_an_error_not_a_panic() {
+    // The EOCD signature with less than its full 22-byte record after it, at the very start.
+    for tail in 0..18 {
+        let mut b = b"PK\x05\x06".to_vec();
+        b.resize(4 + tail, 0);
+        assert_eq!(err_code(&b), "TS_NOT_ZIP", "{} bytes", b.len());
+    }
+    // A complete record with no entries is an empty archive.
+    let mut b = b"PK\x05\x06".to_vec();
+    b.resize(22, 0);
+    assert!(zip::read(&b).is_ok_and(|a| a.entries.is_empty()));
+}
+
+#[test]
+fn atlas_index_past_usize_on_wasm32_is_checked_before_narrowing() {
+    // 2^32 truncates to atlas 0 in a 32-bit usize. It must be "no such atlas" on every target:
+    // the rect is kept as written (not dropped against atlas 0's 64 × 64 pixels).
+    for atlas in [1u64, 1 << 32, (1 << 32) + 1] {
+        let mut m = minimal();
+        m["tiles"][0]["atlas"] = json!(atlas);
+        m["tiles"][0]["rect"] = json!([128, 0, 16, 16]);
+        let r = load(&package(&m, &[]));
+        let ts = r.value.unwrap();
+        assert_eq!(ts.tiles[0].frames, vec![[128, 0, 16, 16]], "atlas {atlas}");
+        assert!(r.diags.iter().any(|d| d.code == "TS_FIELD" && d.message.contains("does not exist")), "atlas {atlas}");
+        assert!(!r.diags.iter().any(|d| d.code == "TS_RECT"), "atlas {atlas}: {:?}", r.diags);
+    }
+}
+
+#[test]
 fn ts05_malformed_fields_warn() {
     let mut m = minimal();
     m["tiles"][0]["rect"] = json!([60, 60, 16, 16]); // past the 64×64 atlas: clipped
@@ -590,4 +620,47 @@ fn gen02_art_does_not_change_the_level() {
         mpe_core::content_id(&o.level).unwrap()
     };
     assert_eq!(level(&a), level(&b));
+}
+
+#[test]
+fn section_boundary_contradiction_falls_back() {
+    // "a" may only sit next to "a" across, and only in zone z1 (the first section). When the
+    // first section ends in "a", nothing may follow it in the second: that is a contradiction,
+    // not a quiet empty cell beside "a".
+    let mut m = minimal();
+    m["zones"] = json!({"z1": {"labels": ["A"]}});
+    m["tiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "a", "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16], "zone": "z1", "weight": 1000}));
+    m["decor_example"] = json!({"width": 2, "height": 2, "cells": ["a", "a", "", ""]});
+    let ts = load(&package(&m, &[])).value.unwrap();
+    let g = Grid::new(3, 1, 0);
+    let (mut ended_in_a, mut ended_empty) = (0, 0);
+    for seed in 0..32 {
+        let lv = json!({
+            "schema": "mpe.level/1",
+            "level_key": format!("sha256:{seed:02x}"),
+            "grid": {"width": 3, "height": 1, "origin_ty": 0, "rle": g.encode_rle()},
+            "zones": [
+                {"tx0": 0, "tx1": 2, "section": 0, "label": "A", "intensity": 0},
+                {"tx0": 2, "tx1": 3, "section": 1, "label": "B", "intensity": 0},
+            ],
+        });
+        let r = skin(&lv, &ts);
+        let s = r.value.unwrap();
+        let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+        let dec = mpe_tileset::skin::unrle(s["decor"].as_str().unwrap()).unwrap();
+        let keys: Vec<&str> = dec.iter().map(|&k| pal[k as usize].as_str()).collect();
+        let fb: Vec<&str> = r.diags.iter().filter(|d| d.code == "SKIN_FALLBACK").map(|d| d.message.as_str()).collect();
+        assert_eq!(keys[2], "", "a never appears outside z1");
+        if keys[1] == "a" {
+            ended_in_a += 1;
+            assert!(fb.len() == 1 && fb[0].contains("columns 2..3"), "seed {seed}: {keys:?} {fb:?}");
+        } else {
+            ended_empty += 1;
+            assert!(fb.is_empty(), "seed {seed}: {keys:?} {fb:?}");
+        }
+    }
+    assert!(ended_in_a > 0 && ended_empty > 0, "{ended_in_a} {ended_empty}");
 }
