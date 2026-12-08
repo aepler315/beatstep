@@ -201,16 +201,25 @@ pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<Decoded, DecodeFai
     if container == "mp4" {
         if let Some((delay, total)) = mp4_gapless(bytes, track_id) {
             gapless = true;
-            let d = (delay as usize).min(pcm.frames());
-            pcm.data.drain(..d * channels);
-            trimmed += delay;
-            if let Some(t) = total {
-                let keep = (t as usize).min(pcm.frames());
-                pcm.data.truncate(keep * channels);
-            }
+            trimmed = trimmed.saturating_add(apply_gapless(&mut pcm, delay, total));
         }
     }
     Ok(Decoded { pcm, container, codec, delay_trimmed: trimmed, gapless_info: gapless, lossy, partial, too_long })
+}
+
+/// Drops `delay` priming frames and keeps at most `total` after them; returns the frames
+/// dropped. Both are clamped to the frame count while still `u64`, so a bogus length such as
+/// 2^32 means the same on wasm32 as on 64-bit targets (SPEC-NOTES 24k).
+pub fn apply_gapless(pcm: &mut SourcePcm, delay: u64, total: Option<u64>) -> u64 {
+    let ch = pcm.channels.max(1);
+    let frames = pcm.frames() as u64;
+    let d = delay.min(frames);
+    pcm.data.drain(..d as usize * ch);
+    if let Some(t) = total {
+        let keep = t.min(pcm.frames() as u64);
+        pcm.data.truncate(keep as usize * ch);
+    }
+    d
 }
 
 /// Frames a stream may fall short of its stated length before it counts as truncated
@@ -406,6 +415,21 @@ mod tests {
         let m = movie(&[trak(1, 90_000, 1000, 3000), audio]);
         assert_eq!(mp4_gapless(&m, 2), Some((2112, Some(44_100))));
         assert_eq!(mp4_gapless(&m, 7), None, "no such track");
+    }
+
+    #[test]
+    fn gapless_lengths_past_u32_are_clamped_before_narrowing() {
+        let pcm = |n: usize| SourcePcm { rate: 44100, channels: 2, data: (0..2 * n).map(|i| i as f32).collect() };
+        // a delay of 2^32 used to become 0 on wasm32 and drain everything on 64-bit targets
+        let mut p = pcm(100);
+        assert_eq!(apply_gapless(&mut p, 1 << 32, None), 100);
+        assert!(p.data.is_empty());
+        let mut p = pcm(100);
+        assert_eq!(apply_gapless(&mut p, 10, Some((1 << 32) + 5)), 10);
+        assert_eq!(p.frames(), 90);
+        let mut p = pcm(100);
+        assert_eq!(apply_gapless(&mut p, 10, Some(50)), 10);
+        assert_eq!((p.frames(), p.data[0]), (50, 20.0));
     }
 
     #[test]
