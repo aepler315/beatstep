@@ -244,8 +244,10 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
         // Imported counts can be huge: only indexes below `phrases_v.len()` resolve.
         let (sp, np) = (bounded(sp, phrases_v.len()), bounded(np.max(1), phrases_v.len()));
         let mut ph = Vec::new();
+        // A phrase that resolves to no beats (two bars starting on the same beat) is dropped;
+        // a section left with none takes the whole-song fallback (SPEC-NOTES 34i).
         for p in sp..(sp + np).min(phrases_v.len()) {
-            if let Some(pb) = phrase_beats(p) {
+            if let Some(pb) = phrase_beats(p).filter(|&(a, b)| b > a) {
                 ph.push(pb);
             }
         }
@@ -657,7 +659,7 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         let mut kept = Vec::new();
         for (pi, &(pa, pb)) in sec.phrases.iter().enumerate() {
             let ph: Vec<Point> = take.iter().copied().filter(|p| p.phrase == phrase_base + pi).collect();
-            if ph.len() > cap && song.n() > 0 {
+            if ph.len() > cap && pa < pb.min(song.n()) {
                 let mid = (song.ticks[pa] + song.ticks[pb.min(song.n()) - 1]) / 2;
                 let drop =
                     (0..ph.len()).min_by_key(|&i| (ph[i].sal, (ph[i].tick - mid).abs(), ph[i].tick)).unwrap_or(0);
