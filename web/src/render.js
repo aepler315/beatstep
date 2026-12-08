@@ -20,6 +20,21 @@ async function bitmap(rgba, w, h) {
   return createImageBitmap(img);
 }
 
+/**
+ * Index of the animation frame shown for tile `t` at fractional beat `beat` and song time
+ * `songS` (s), in [0, frames). Play starts a little before song time 0, so both can be
+ * negative.
+ */
+export function animFrame(t, beat, songS) {
+  const n = t.frames.length;
+  let i = 0;
+  if (t.anim === 'beat') i = Math.floor(beat);
+  else if (t.anim === 'halfbeat') i = Math.floor(beat * 2);
+  else if (t.anim === 'bar') i = Math.floor(beat / 4);
+  else if (t.anim === 'fps') i = Math.floor(songS * (t.fps || 8));
+  return ((i % n) + n) % n;
+}
+
 export class Renderer {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -60,13 +75,7 @@ export class Renderer {
   frameOf(key, beat, songS) {
     const t = this.info?.tiles[key];
     if (!t || !t.frames.length) return null;
-    const n = t.frames.length;
-    let i = 0;
-    if (t.anim === 'beat') i = Math.floor(beat) % n;
-    else if (t.anim === 'halfbeat') i = Math.floor(beat * 2) % n;
-    else if (t.anim === 'bar') i = Math.floor(beat / 4) % n;
-    else if (t.anim === 'fps') i = Math.floor(songS * (t.fps || 8)) % n;
-    return { atlas: this.atlases[t.atlas], rect: t.frames[i] };
+    return { atlas: this.atlases[t.atlas], rect: t.frames[animFrame(t, beat, songS)] };
   }
 
   /**
