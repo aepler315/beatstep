@@ -100,3 +100,16 @@ export class StoredNumber {
     }
   }
 }
+
+/**
+ * `fn` deferred until `ready()` settles: an engine export called before `init()` finishes
+ * throws, and an argument such as `accept(bytes)` is evaluated before a later `await ready`
+ * inside the callee could help (SPEC-NOTES 57j). `ready` is a getter because boot starts after
+ * the handlers are wired.
+ */
+export function afterBoot(ready, fn) {
+  return async (...args) => {
+    await ready();
+    return fn(...args);
+  };
+}

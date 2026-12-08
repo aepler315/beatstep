@@ -166,6 +166,57 @@ fn aln06_half_and_double_tempo() {
     }
 }
 
+/// Bars of 4 beats, 2 s each, with plain features: enough to size the alignment.
+fn long_side(bars: usize) -> (Side, VersionFeatures) {
+    let n = bars * 4;
+    let beats: Vec<i64> = (0..n as i64).map(|i| i * 11_025).collect();
+    let bar: Vec<(usize, usize)> = (0..bars).map(|k| (k * 4, 4)).collect();
+    let f = VersionFeatures {
+        chroma: (0..n).map(|i| std::array::from_fn(|c| ((i + c) % 12 * 20) as u8)).collect(),
+        timbre: vec![[0; mpe_fingerprint::version::N_MFCC]; n],
+        energy: vec![128; n],
+        rhythm: vec![[0; mpe_fingerprint::version::N_RHYTHM]; n],
+        bars: bar.clone(),
+    };
+    (Side::new(beats, bar, &[], &[]), f)
+}
+
+#[test]
+fn aln09_long_recordings_are_refused_before_the_matrices_are_built() {
+    // Two 3-hour recordings at 120 BPM in 4/4: 5 400 bars each. 1:1 alone needed about 29 M
+    // cells (some 850 MB) and 2:1 twice that, before any check.
+    let (a, fa) = long_side(5400);
+    let (b, fb) = long_side(5400);
+    let t = std::time::Instant::now();
+    let o = align_version(&a, &fa, &b, &fb);
+    assert!(o.value.is_none());
+    assert!(o.diags.iter().any(|d| d.code == "ALN_TOO_LONG"), "{:?}", o.diags);
+    assert!(t.elapsed().as_secs() < 5, "refused only after {:?}", t.elapsed());
+    const { assert!(5401 * 5401 > MAX_ALIGN_CELLS) };
+}
+
+#[test]
+fn aln09_2_to_1_is_skipped_when_only_it_is_over_budget() {
+    let (seed, form) = mpe_songgen::corpus(1)[0];
+    let st = studio(seed, form);
+    let l = live(seed, form, 100);
+    let (side, f) = live_side(&l);
+    let (na, nb) = (side.bars.len(), st.side.bars.len());
+    // 1:1 and 1:2 fit, 2:1 (B split in half) does not
+    let budget = (na + 1) * (nb + 1);
+    assert!((na + 1) * (2 * nb + 1) > budget);
+    let o = align_version_within(&side, &f, &st.side, &st.f, budget);
+    let al = o.value.expect("1:1 fits");
+    assert_eq!(al.ratio, Ratio::One);
+    assert!(o.diags.iter().any(|d| d.code == "ALN_RATIO_SKIPPED"), "{:?}", o.diags);
+    let full = align_version(&side, &f, &st.side, &st.f);
+    assert!(!full.diags.iter().any(|d| d.code == "ALN_RATIO_SKIPPED"));
+    assert_eq!(full.value.unwrap().bar_pairs, al.bar_pairs, "the same pick when 2:1 loses anyway");
+    // and 1:1 itself over budget is refused
+    let o = align_version_within(&side, &f, &st.side, &st.f, budget - 1);
+    assert!(o.value.is_none() && o.diags.iter().any(|d| d.code == "ALN_TOO_LONG"));
+}
+
 #[test]
 fn aln08_unrelated_songs_are_weak_but_emitted() {
     let songs = mpe_songgen::corpus(8);

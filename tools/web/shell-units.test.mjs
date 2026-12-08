@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, beatAt } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -319,6 +319,30 @@ await check('the audio offset works when the browser refuses storage', () => {
   const ok = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v) };
   new StoredNumber('k', () => ok).value = 5;
   assert.equal(new StoredNumber('k', () => ok).value, 5);
+});
+
+await check('tileset imports and the tap test wait for the engine to start', async () => {
+  // A stand-in for an engine export: it throws until init() has run, like wasm-bindgen's.
+  let started = false;
+  const tilesetCheck = (bytes) => {
+    if (!started) throw new TypeError("Cannot read properties of undefined (reading 'tileset_check')");
+    return { ok: true, n: bytes.length };
+  };
+  let finish;
+  let ready = null;
+  const accept = afterBoot(() => ready, tilesetCheck);
+  ready = new Promise((r) => (finish = r)); // boot is assigned after the handlers are wired
+  let got = null;
+  const picked = accept(new Uint8Array(3)).then((r) => (got = r));
+  await settle();
+  assert.equal(got, null, 'nothing runs before boot ends');
+  started = true;
+  finish();
+  await picked;
+  assert.deepEqual(got, { ok: true, n: 3 });
+  // a failed boot reaches the handler's catch instead of the engine
+  const failed = afterBoot(() => Promise.reject(new Error('no wasm')), tilesetCheck);
+  await assert.rejects(failed(new Uint8Array(1)), /no wasm/);
 });
 
 console.log(`shell units: ${checks} checks passed`);

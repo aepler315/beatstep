@@ -9,7 +9,7 @@ use mpe_core::{content_id, Diagnostics};
 use serde_json::{json, Value};
 
 pub use recording::{align_recording, refine_on_excerpt, ExcerptFit};
-pub use version::{align_version, Side};
+pub use version::{align_version, align_version_within, Side, MAX_ALIGN_CELLS};
 
 pub const ALIGN_VERSION: &str = "mpe-align/1.0.0";
 

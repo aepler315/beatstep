@@ -49,6 +49,21 @@ fn int(v: &Value, k: &str) -> Result<i64, String> {
     v[k].as_i64().ok_or_else(|| format!("level: missing integer {k}"))
 }
 
+/// The largest tick, or tick span, an imported level may name: the 3-hour song limit plus the
+/// golden path's 600 s tail. Past it, `land_tick + tail` or `tick + hold` could overflow, and
+/// the golden trace would hold a body for every tick up to it (SPEC-NOTES 57j).
+pub const MAX_LEVEL_TICK: i64 = (3 * 3600 + 600) * mpe_core::TICK_HZ;
+
+/// `n` when it is a time within `±MAX_LEVEL_TICK` (`span`: a length, `0..=MAX_LEVEL_TICK`).
+fn ticks(n: i64, what: &str, span: bool) -> Result<i64, String> {
+    let lo = if span { 0 } else { -MAX_LEVEL_TICK };
+    if (lo..=MAX_LEVEL_TICK).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("level: {what} {n} is out of range"))
+    }
+}
+
 impl Level {
     pub fn from_json(v: &Value) -> Result<Level, String> {
         let g = &v["grid"];
@@ -100,11 +115,11 @@ impl Level {
                 usize::try_from(int(a, "section")?).map_err(|_| "level: action section is out of range".to_string())?;
             let free = section_free.get(section).copied().unwrap_or(false) || a.get("subdivision").is_none();
             actions.push(Action {
-                tick: int(a, "tick")?,
-                hold: a["hold_ticks"].as_i64().unwrap_or(0),
-                early: a["window_early_ticks"].as_i64().unwrap_or(0),
-                late: a["window_late_ticks"].as_i64().unwrap_or(0),
-                land_tick: int(a, "land_tick")?,
+                tick: ticks(int(a, "tick")?, "action tick", false)?,
+                hold: ticks(a["hold_ticks"].as_i64().unwrap_or(0), "action hold_ticks", true)?,
+                early: ticks(a["window_early_ticks"].as_i64().unwrap_or(0), "action window_early_ticks", true)?,
+                late: ticks(a["window_late_ticks"].as_i64().unwrap_or(0), "action window_late_ticks", true)?,
+                land_tick: ticks(int(a, "land_tick")?, "action land_tick", false)?,
                 section,
                 beat: a["beat_index"].as_u64().unwrap_or(0) as usize,
                 jump,
@@ -140,7 +155,8 @@ impl Level {
             .iter()
             .map(|c| {
                 let sample = int(c, "sample")?;
-                Ok(Checkpoint { tx: int(c, "tx")?, ty: int(c, "ty")?, sample, tick: sample_to_tick(sample) })
+                let tick = ticks(sample_to_tick(sample), "checkpoint sample", false)?;
+                Ok(Checkpoint { tx: int(c, "tx")?, ty: int(c, "ty")?, sample, tick })
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Level {
@@ -148,7 +164,7 @@ impl Level {
             grid,
             spawn: (int(&v["spawn"], "x")?, int(&v["spawn"], "y")?),
             goal: (int(&v["goal"], "tx")?, int(&v["goal"], "ty")?),
-            start_tick: v["start_tick"].as_i64().unwrap_or(0),
+            start_tick: ticks(v["start_tick"].as_i64().unwrap_or(0), "start_tick", false)?,
             actions,
             checkpoints,
             section_div,
@@ -198,7 +214,9 @@ impl Level {
         let mut next = 0;
         let mut press_end = i64::MIN;
         let mut k = self.start_tick;
-        let stop = self.actions.last().map(|a| a.land_tick).unwrap_or(self.start_tick) + 600 * mpe_core::TICK_HZ;
+        // `from_json` bounds every tick by `MAX_LEVEL_TICK`, so this cannot overflow.
+        let stop =
+            self.actions.last().map(|a| a.land_tick).unwrap_or(self.start_tick).saturating_add(600 * mpe_core::TICK_HZ);
         while k < stop && !b.dead && !self.at_goal(&b, p) {
             while next < jumps.len() && jumps[next].tick <= k {
                 if jumps[next].tick == k {
