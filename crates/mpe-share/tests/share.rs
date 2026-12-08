@@ -194,3 +194,33 @@ fn export_is_deterministic_and_parses() {
     assert!(parse(b"not a share").value.is_none());
     assert!(parse(&f.bytes[..100]).value.is_none());
 }
+
+/// A share whose excerpt claims more frames than any song, or windows outside its frames,
+/// must not size buffers from them: the excerpt is refused with a warning and the shared
+/// level still plays (13 sec 6.2: every problem is a warning).
+#[test]
+fn tampered_excerpt_bounds_are_refused_not_allocated() {
+    let f = fixture();
+    let text = mpe_share::gzip::decompress(&f.bytes, 64 << 20).unwrap();
+    let j: Value = serde_json::from_slice(&text).unwrap();
+    let fast = v::speed(&f.pcm, 1.02);
+    let frames = j["fingerprint_excerpt"]["frames"].as_u64().unwrap();
+    let tampers: [(&str, Value); 3] = [
+        ("frames", (u32::MAX as u64).into()),
+        ("frames", (mpe_fingerprint::MAX_FRAMES as u64 + 1).into()),
+        ("windows", serde_json::json!([[frames + 1_000, frames + 1_517], [0, 517], [600, 1_117]])),
+    ];
+    for (field, value) in tampers {
+        let mut t = j.clone();
+        t["fingerprint_excerpt"][field] = value.clone();
+        let bytes = mpe_share::gzip::compress(&mpe_core::jcs(&t).unwrap());
+        let r = import(&bytes, &fast);
+        let i = r.value.expect("import still succeeds");
+        let c = codes(&r.diags);
+        assert!(c.contains(&"SHARE_FIELD".into()), "{field} = {value}: {c:?}");
+        assert!(!c.contains(&"SHARE_SPEED_MISMATCH".into()), "{field} = {value}: the excerpt was used: {c:?}");
+        assert_eq!(i.map.kind, "identity");
+        assert_eq!(i.options, vec!["play_anyway", "analyze_as_new"]);
+        assert_eq!(key(&i), f.level_key, "the shared level still builds");
+    }
+}

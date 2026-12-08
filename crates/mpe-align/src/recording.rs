@@ -218,6 +218,12 @@ pub fn refine_on_excerpt(print: &Print, q: &Query, a: f64, c: f64) -> Outcome<Ex
     if print.onset.is_empty() || print.windows.is_empty() || a <= 0.0 {
         return Outcome::ok(guess, diags);
     }
+    // the buffer below is sized from the print's frame count: keep it to a real song's
+    if let Err(e) = mpe_fingerprint::check_bounds(print.frames as u64, &print.windows) {
+        diags
+            .push(Diag::warning("ALN_WEAK", format!("The excerpt is out of bounds ({e}), so the map is not refined.")));
+        return Outcome::ok(guess, diags);
+    }
     let per = mpe_fingerprint::ENV_PER_FRAME;
     let mut ea = vec![0.0f32; print.frames as usize * per];
     let mut at_ = 0usize;

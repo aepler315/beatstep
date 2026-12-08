@@ -253,3 +253,27 @@ fn fp09_match_time() {
     }
     assert!(best <= 50.0, "{best:.1} ms");
 }
+
+#[test]
+fn excerpt_bounds_are_checked_on_parse() {
+    let x = selftest::fixture();
+    let (r, frames) = records(&x);
+    let onset = mpe_beat::frontend::analyze(&x).onset;
+    let ex = excerpt(&r, frames, &onset, None);
+    assert!(Print::from_artifact(&ex).is_ok());
+    // a 3-hour song is the most a print can claim (the ingest limit)
+    assert!(check_bounds(MAX_FRAMES as u64, &[(0, 517)]).is_ok());
+    let mut big = ex.clone();
+    big["frames"] = (MAX_FRAMES as u64 + 1).into();
+    assert!(Print::from_artifact(&big).is_err());
+    big["frames"] = (u32::MAX as u64 + 7).into();
+    assert!(Print::from_artifact(&big).is_err(), "no wrap to a small frame count");
+    // windows must lie inside the frames and run forwards
+    let mut w = ex.clone();
+    w["windows"][0] = serde_json::json!([frames + 10, frames + 527]);
+    assert!(Print::from_artifact(&w).is_err());
+    let mut inv = ex.clone();
+    let (a, b) = (inv["windows"][1][0].clone(), inv["windows"][1][1].clone());
+    inv["windows"][1] = serde_json::json!([b, a]);
+    assert!(Print::from_artifact(&inv).is_err());
+}
