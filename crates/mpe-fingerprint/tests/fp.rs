@@ -320,3 +320,22 @@ fn a_print_that_repeats_one_hash_is_not_paired_out_of_memory() {
     assert!(m.diags.iter().any(|d| d.code == "FP_TOO_MANY_PAIRS"), "{:?}", m.diags);
     assert!(!m.value.unwrap().matched);
 }
+
+#[test]
+fn record_anchors_past_the_song_are_rejected() {
+    // shifting an excerpt's anchors forward keeps every hash, so it still matched, but with an
+    // offset of 500 000 frames (256 million canonical samples) that the player then padded
+    let x = selftest::fixture();
+    let (r, frames) = records(&x);
+    let onset = mpe_beat::frontend::analyze(&x).onset;
+    let ex = excerpt(&r, frames, &onset, None);
+    let p = Print::from_artifact(&ex).unwrap();
+    let mut shifted = ex.clone();
+    shifted["packed"] = pack(&p.records.iter().map(|&(h, t)| (h, t + 500_000)).collect::<Vec<_>>()).into();
+    shifted.as_object_mut().unwrap().remove("onset_excerpt");
+    let e = Print::from_artifact(&shifted).unwrap_err();
+    assert!(e.contains("past the song"), "{e}");
+    // the last frame is still inside the song; the frame count itself is not
+    assert!(Print::from_artifact(&artifact(&[(7, frames - 1)], frames, None)).is_ok());
+    assert!(Print::from_artifact(&artifact(&[(7, frames)], frames, None)).is_err());
+}

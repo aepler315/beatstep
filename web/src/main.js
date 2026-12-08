@@ -8,7 +8,7 @@ import { applyInput, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
-import { alignedPcm } from './chunks.js';
+import { alignSong, MAX_PAD_SECONDS } from './chunks.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -151,20 +151,19 @@ $('share').addEventListener('click', async () => {
   }
 });
 
-// Moves the recipient's audio onto the sharer's timeline: `s_share = s + offset` (07 sec 6),
-// from the decoded audio each time (0 restores it).
-function alignAudio(song, offsetSamples) {
-  song.pcm = alignedPcm(song.pcm0, offsetSamples, song.rate, SR);
-  song.frames = song.pcm[0].length;
-}
-
-function useShared(out) {
+// Moves the recipient's audio onto the sharer's timeline (`s_share = s + offset`, 07 sec 6,
+// from the decoded audio each time; 0 restores it) and shows the shared level. The running
+// session ends first: its loop and audio would go on with the old level on the new PCM.
+// False, with nothing changed, when the offset needs more padding than the budget.
+function useShared(out, offsetSamples) {
+  if (!alignSong(state.song, offsetSamples, SR, endSession)) return false;
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
   state.song.structure = JSON.stringify(out.structure);
   state.song.imported = true;
   state.level = out;
   showLevel(out);
+  return true;
 }
 
 $('sharefile').addEventListener('change', async (e) => {
@@ -191,11 +190,15 @@ $('sharefile').addEventListener('change', async (e) => {
       status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
       return;
     }
+    if (!useShared(out, out.map.kind !== 'identity' ? out.map.offset_samples : 0)) {
+      state.shared = out;
+      $('sharedplay').hidden = false;
+      status(`${title}: your file starts more than ${MAX_PAD_SECONDS / 60} minutes into the shared song, too far to line up, so your own level stays. You can play the shared level anyway.`);
+      return;
+    }
     // this import supersedes an earlier one that did not match
     state.shared = null;
     $('sharedplay').hidden = true;
-    alignAudio(state.song, out.map.kind !== 'identity' ? out.map.offset_samples : 0);
-    useShared(out);
     const notes = warn.map((d) => d.message).join(' ');
     status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);
   } catch (err) {
@@ -204,8 +207,7 @@ $('sharefile').addEventListener('change', async (e) => {
 });
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
-  alignAudio(state.song, 0);
-  useShared(state.shared);
+  useShared(state.shared, 0);
   state.shared = null;
   $('sharedplay').hidden = true;
   status('Playing the shared level on your file; it may not line up with the music.');

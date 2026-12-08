@@ -76,21 +76,40 @@ export function ctxTimeOf(f, anchorFrame, anchorCtx, rate, ctxRate, ratePermille
   return (anchorCtxFrame + ctxFrames) / ctxRate;
 }
 
+/** Most silence an alignment may put in front of the audio: 20 min (SPEC-NOTES 83e). */
+export const MAX_PAD_SECONDS = 20 * 60;
+
 /**
  * The recipient's audio moved onto a share's timeline (`s_share = s + offset`, 07 sec 6):
  * `offsetSamples` at the canonical rate `sr` becomes a whole-frame shift at `rate`, padding
  * with silence or trimming the start. Always derived from the decoded `original` channels,
- * never from an earlier alignment, so opening shares again does not shift twice.
+ * never from an earlier alignment, so opening shares again does not shift twice. `null` when
+ * the padding would be longer than `MAX_PAD_SECONDS` (nothing is allocated then).
  * @param {Float32Array[]} original
- * @returns {Float32Array[]}
+ * @returns {Float32Array[] | null}
  */
 export function alignedPcm(original, offsetSamples, rate, sr) {
   const shift = Math.round((offsetSamples * rate) / sr);
   if (!shift) return original;
+  if (shift > MAX_PAD_SECONDS * rate) return null;
   return original.map((ch) => {
     const out = new Float32Array(Math.max(0, ch.length + shift));
     if (shift > 0) out.set(ch, shift);
     else out.set(ch.subarray(-shift));
     return out;
   });
+}
+
+/**
+ * Lines `song` (`{ pcm0, pcm, frames, rate }`) up with a share: `stop` ends whatever plays it
+ * before its PCM is replaced, since the player reads `song.pcm` as it goes. Returns false, with
+ * `stop` not called and the song untouched, when the alignment is over the padding budget.
+ */
+export function alignSong(song, offsetSamples, sr, stop) {
+  const pcm = alignedPcm(song.pcm0, offsetSamples, song.rate, sr);
+  if (!pcm) return false;
+  stop();
+  song.pcm = pcm;
+  song.frames = pcm[0].length;
+  return true;
 }

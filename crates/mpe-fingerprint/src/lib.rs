@@ -226,6 +226,11 @@ impl Print {
         if let Some(&(a, b)) = windows.iter().find(|&&(a, b)| a > b || b > frames) {
             return Err(format!("window [{a}, {b}] is reversed or past the song's {frames} frames"));
         }
+        // a match's offset is `td − tq` frames, so an anchor past the song would put the
+        // recipient's audio that far into it (and the player would pad that much silence)
+        if let Some(&(_, t)) = records.iter().find(|&&(_, t)| t >= frames) {
+            return Err(format!("a record's anchor frame {t} is past the song's {frames} frames"));
+        }
         let onset = match v["onset_excerpt"].as_str() {
             Some(s) => STANDARD.decode(s.as_bytes()).map_err(|_| "onset_excerpt is not valid base64".to_string())?,
             None => Vec::new(),
