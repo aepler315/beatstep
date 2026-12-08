@@ -96,6 +96,9 @@ $('file').addEventListener('change', async (e) => {
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     const beats = JSON.parse(r.beats);
     epochs.analysisChanged();
+    // a level for the previous song may have come back meanwhile
+    $('play').disabled = true;
+    $('share').disabled = true;
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;

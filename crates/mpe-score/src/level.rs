@@ -62,11 +62,14 @@ impl Level {
         let empty = Vec::new();
         let zones = v["zones"].as_array().unwrap_or(&empty);
         let n_sec = zones.iter().filter_map(|z| z["section"].as_u64()).max().map(|m| m as usize + 1).unwrap_or(0);
-        let mut section_free = vec![false; n_sec];
+        // A section is free play only when every zone of it is: a judged section with a free
+        // region inside gets a free zone of its own (SPEC-NOTES 34c), whose actions carry no
+        // `subdivision` and so go unjudged below, while the rest of the section stays judged.
+        let mut section_free = vec![true; n_sec];
         let mut intensity = vec![0i64; n_sec];
         for z in zones {
             if let Some(s) = z["section"].as_u64() {
-                section_free[s as usize] = z["free_play"].as_bool().unwrap_or(false);
+                section_free[s as usize] &= z["free_play"].as_bool().unwrap_or(false);
                 intensity[s as usize] = z["intensity"].as_i64().unwrap_or(0);
             }
         }

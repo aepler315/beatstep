@@ -289,11 +289,14 @@ impl Session {
         redo.append(&mut self.pending);
         self.pending = redo;
         self.rollbacks += 1;
-        let before = self.pl.tick;
+        // Count the steps taken: a death in the re-run moves the tick back to the checkpoint,
+        // so the tick difference can be negative.
+        let mut steps: u64 = 0;
         while !self.done && !self.waiting && self.pl.tick < now {
             self.step_once();
+            steps += 1;
         }
-        self.resimulated_ticks += (self.pl.tick - before) as u64;
+        self.resimulated_ticks = self.resimulated_ticks.saturating_add(steps);
         true
     }
 
