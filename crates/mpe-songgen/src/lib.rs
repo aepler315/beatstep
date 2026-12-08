@@ -206,8 +206,9 @@ fn part(rng: &mut Pcg32, letter: char, steps: usize, used: &mut Vec<usize>, book
         }
         l
     };
+    // a fresh progression per part while any is left; past ten parts they repeat
     let mut pi = rng.below(PROGS.len() as u32) as usize;
-    while used.contains(&pi) {
+    while used.len() < PROGS.len() && used.contains(&pi) {
         pi = (pi + 1) % PROGS.len();
     }
     used.push(pi);
@@ -1040,5 +1041,24 @@ pub mod live {
                 len <<= 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// More distinct parts than chord progressions: the eleventh part used to search forever
+    /// for an unused progression. Run on a thread so a regression fails instead of hanging.
+    #[test]
+    fn more_parts_than_progressions_terminates() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let song = render(1, "ABCDEFGHIJK");
+            let _ = tx.send(song.truth.sections.len());
+        });
+        let sections =
+            rx.recv_timeout(std::time::Duration::from_secs(120)).expect("render of an 11-part form did not finish");
+        assert_eq!(sections, 11);
     }
 }

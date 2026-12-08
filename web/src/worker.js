@@ -10,8 +10,10 @@ self.onmessage = async (e) => {
   try {
     await ready;
     if (m.type === 'analyze') {
+      // Decode first: a file that does not decode leaves the loaded track as it was.
+      const next = new Track(new Uint8Array(m.bytes), m.name);
       if (track) track.free();
-      track = new Track(new Uint8Array(m.bytes), m.name);
+      track = next;
       const beats = track.beats_json();
       const structure = track.structure_json();
       const rate = track.rate();

@@ -312,7 +312,8 @@ impl<'a> Geo<'a> {
                 return self.rej("drop_not_allowed");
             }
             let dy = if c.class == Class::Down { -2 } else { -1 };
-            let dy = dy.max(FLOOR_TY - ty);
+            // C2: the tile rules cap a walk-off descent as they cap a jump's.
+            let dy = dy.max(FLOOR_TY - ty).max(-self.rules.max_drop_tiles);
             if dy > -1 || bans.contains(&(i, Verb::Drop, dy)) {
                 return self.rej("drop_no_room");
             }

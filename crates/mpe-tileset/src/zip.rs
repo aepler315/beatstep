@@ -24,10 +24,10 @@ pub struct Archive {
 }
 
 fn u16_at(b: &[u8], o: usize) -> Option<u16> {
-    b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+    b.get(o..o.checked_add(2)?).map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32_at(b: &[u8], o: usize) -> Option<u32> {
-    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o.checked_add(4)?).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn corrupt(msg: impl Into<String>) -> Diag {
@@ -151,8 +151,10 @@ pub fn read(bytes: &[u8]) -> Result<Archive, Diag> {
         let ln = u16_at(bytes, local + 26).ok_or_else(|| corrupt("local header truncated"))? as usize;
         let le = u16_at(bytes, local + 28).ok_or_else(|| corrupt("local header truncated"))? as usize;
         let start = local + 30 + ln + le;
-        let data = bytes
-            .get(start..start + csize as usize)
+        // Checked: on wasm32 a corrupt `csize` near 2^32 overflows `usize` before `get` can refuse it.
+        let data = start
+            .checked_add(csize as usize)
+            .and_then(|end| bytes.get(start..end))
             .ok_or_else(|| corrupt(format!("{name}: data outside the file")))?;
         let out = match method {
             0 => {

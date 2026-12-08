@@ -1,6 +1,6 @@
 //! TS-01..10 (spec 15) for the tileset crate.
 
-use mpe_core::grid::{Grid, ONE_WAY, SOLID};
+use mpe_core::grid::{Grid, HAZARD, ONE_WAY, SOLID};
 use mpe_core::Level3;
 use mpe_tileset::autotile::{mask, masks, Mode};
 use mpe_tileset::image::{encode, Image};
@@ -275,6 +275,138 @@ fn atlas_index_past_usize_on_wasm32_is_checked_before_narrowing() {
     }
 }
 
+/// Offsets of `name`'s central directory record in a package built by `zip::write`.
+fn cd_record(raw: &[u8], name: &str) -> usize {
+    let cd = raw.windows(4).rposition(|w| w == [0x50, 0x4b, 0x05, 0x06]).unwrap();
+    let mut p = u32::from_le_bytes(raw[cd + 16..cd + 20].try_into().unwrap()) as usize;
+    while p < cd {
+        let nlen = u16::from_le_bytes(raw[p + 28..p + 30].try_into().unwrap()) as usize;
+        if &raw[p + 46..p + 46 + nlen] == name.as_bytes() {
+            return p;
+        }
+        p += 46 + nlen;
+    }
+    panic!("{name} not in the central directory");
+}
+
+#[test]
+fn entry_offsets_near_u32_max_are_corrupt_not_an_overflow() {
+    // On wasm32 `start + csize` and `local + 4` overflowed `usize` (a trap with overflow checks)
+    // before `get` could refuse them. Both must be the corrupt-package error on every target.
+    let pkg = zip::write(&[("tileset.json", &serde_json::to_vec(&minimal()).unwrap()), ("x.bin", b"abc")], false);
+    let rec = cd_record(&pkg, "x.bin");
+    for (field, value) in [(20usize, 0xFFFF_FFFEu32), (42, 0xFFFF_FFFE), (42, 0xFFFF_FFFC)] {
+        let mut raw = pkg.clone();
+        raw[rec + field..rec + field + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(err_code(&raw), "TS_BAD_PACKAGE", "field {field} = {value:#x}");
+    }
+}
+
+/// A mono 16-bit 44.1 kHz FLAC of `blocks` blocks of 4096 samples, each one CONSTANT subframe:
+/// about 12 bytes a block however long the sound is.
+fn constant_flac(blocks: u32) -> Vec<u8> {
+    fn crc8(b: &[u8]) -> u8 {
+        b.iter().fold(0u8, |mut c, &x| {
+            c ^= x;
+            for _ in 0..8 {
+                c = if c & 0x80 != 0 { (c << 1) ^ 0x07 } else { c << 1 };
+            }
+            c
+        })
+    }
+    fn crc16(b: &[u8]) -> u16 {
+        b.iter().fold(0u16, |mut c, &x| {
+            c ^= u16::from(x) << 8;
+            for _ in 0..8 {
+                c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+            }
+            c
+        })
+    }
+    let total = u64::from(blocks) * 4096;
+    let mut out = b"fLaC".to_vec();
+    out.extend([0x80, 0, 0, 34]); // last metadata block, STREAMINFO, 34 bytes
+    out.extend(4096u16.to_be_bytes()); // min block size
+    out.extend(4096u16.to_be_bytes()); // max block size
+    out.extend([0; 6]); // frame sizes unknown
+
+    // 20 bits rate, 3 bits channels - 1, 5 bits bits per sample - 1, 36 bits total samples.
+    let packed = (44_100u64 << 44) | (15u64 << 36) | total;
+    out.extend(packed.to_be_bytes());
+    out.extend([0; 16]); // MD5 unknown
+    for n in 0..blocks {
+        assert!(n < 0x10000);
+        // Sync, fixed block size; 4096-sample blocks at 44.1 kHz; mono, 16 bits.
+        let mut f = vec![0xFF, 0xF8, 0xC9, 0x08];
+        // The frame number, UTF-8 coded.
+        match n {
+            0..0x80 => f.push(n as u8),
+            0x80..0x800 => f.extend([0xC0 | (n >> 6) as u8, 0x80 | (n & 0x3F) as u8]),
+            _ => f.extend([0xE0 | (n >> 12) as u8, 0x80 | (n >> 6 & 0x3F) as u8, 0x80 | (n & 0x3F) as u8]),
+        }
+        f.push(crc8(&f));
+        f.push(0x00); // CONSTANT subframe, no wasted bits
+        f.extend(1000i16.to_be_bytes());
+        f.extend(crc16(&f).to_be_bytes());
+        out.extend(f);
+    }
+    out
+}
+
+#[test]
+fn sfx_decoding_stops_at_the_sound_budget() {
+    let budget = mpe_tileset::manifest::SFX_MAX_DECODED_SAMPLES;
+    let short = constant_flac(4); // 16 384 samples: well inside the budget
+    let long_blocks = (2 * budget / 4096) as u32; // twice the budget, in about 25 kB
+    let long = constant_flac(long_blocks);
+    assert!(long.len() < 32 << 10);
+    // The stream is valid: the song decoder reads every sample of it.
+    let full = mpe_ingest::decode::decode(&long, Some("flac")).unwrap();
+    assert!(!full.too_long && full.pcm.data.len() as u64 == 2 * budget);
+    // The capped decode stops before the PCM passes the budget.
+    let capped = mpe_ingest::decode::decode_capped(&long, Some("flac"), budget).unwrap();
+    assert!(capped.too_long && capped.pcm.data.len() as u64 <= budget);
+
+    let mut m = minimal();
+    m["sfx"] = json!({"jump": "sfx/short.flac", "land": "sfx/long.flac"});
+    let r = load(&zip::write(
+        &[
+            ("tileset.json", &serde_json::to_vec(&m).unwrap()),
+            ("atlas.png", &atlas(64, 64)),
+            ("sfx/short.flac", &short),
+            ("sfx/long.flac", &long),
+        ],
+        false,
+    ));
+    let ts = r.value.expect("an oversized sound is a warning, not an error");
+    assert!(ts.sfx.contains_key("jump"), "{:?}", r.diags);
+    assert!(!ts.sfx.contains_key("land"), "the oversized sound is silent");
+    let bad: Vec<_> = r.diags.iter().filter(|d| d.code == "TS_BAD_SOUND").collect();
+    assert_eq!(bad.len(), 1, "{:?}", r.diags);
+    assert_eq!(bad[0].level, Level3::Warning);
+    assert!(bad[0].message.contains("long.flac") && bad[0].message.contains(&budget.to_string()), "{:?}", bad[0]);
+}
+
+#[test]
+fn skin_rejects_grid_values_that_do_not_fit_before_decoding() {
+    // width 2^32 + 1 narrowed to 1: the one-cell RLE decoded as a 1 × 1 grid while the
+    // layers were sized from the JSON width. Each value must be refused as it is.
+    let ts = load(&default_pkg()).value.unwrap();
+    let rle = Grid::new(1, 1, 0).encode_rle();
+    for (w, h, o) in [((1u64 << 32) + 1, 1u64, 0i64), (1, (1 << 32) + 1, 0), (1, 1, 1 << 32), (1, 1, -(1 << 32))] {
+        let lv = json!({"schema": "mpe.level/1", "level_key": "sha256:00",
+                        "grid": {"width": w, "height": h, "origin_ty": o, "rle": rle}, "zones": []});
+        let r = skin(&lv, &ts);
+        assert!(r.value.is_none(), "{w} × {h} at {o}");
+        assert_eq!(codes(&r.diags, Level3::Error), vec!["SKIN_BAD_LEVEL"], "{w} × {h} at {o}");
+    }
+    // The same one-cell grid with honest values still skins.
+    let lv = json!({"schema": "mpe.level/1", "level_key": "sha256:00",
+                    "grid": {"width": 1, "height": 1, "origin_ty": 0, "rle": rle}, "zones": []});
+    let s = skin(&lv, &ts).value.expect("skins");
+    assert_eq!((s["width"].as_u64(), s["height"].as_u64()), (Some(1), Some(1)));
+}
+
 #[test]
 fn ts05_malformed_fields_warn() {
     let mut m = minimal();
@@ -326,6 +458,7 @@ fn grid(rows: &[&str]) -> Grid {
             let code = match ch {
                 '#' => SOLID,
                 '=' => ONE_WAY,
+                '^' => HAZARD,
                 _ => continue,
             };
             g.set(c as i64, (h as usize - 1 - r) as i64, code);
@@ -665,4 +798,48 @@ fn section_boundary_contradiction_falls_back() {
         }
     }
     assert!(ended_in_a > 0 && ended_empty > 0, "{ended_in_a} {ended_empty}");
+}
+
+#[test]
+fn missing_collision_roles_take_the_default_art() {
+    // a tileset with no hazard art that allows no hazards, showing a level made with other rules
+    // (a shared level): its hazard cells used to stay palette 0, invisible but lethal
+    let mut m = minimal();
+    m["tiles"].as_array_mut().unwrap().retain(|t| t["role"] != "hazard");
+    m["generation"] = json!({"allow_hazards": false});
+    let mut ts = load(&package(&m, &[])).value.unwrap();
+    let g = grid(&["........", "...=....", "..^^.^..", "########"]);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let keys = |ts: &mpe_tileset::Tileset| -> Vec<String> {
+        let s = skin(&lv, ts).value.unwrap();
+        let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+        let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+        col.iter().map(|&i| pal[i as usize].clone()).collect()
+    };
+    // row 1 (from the bottom) holds the hazards, row 2 the one-way
+    let before = keys(&ts);
+    assert_eq!(before[8 + 2], "");
+    let base = load(&default_pkg()).value.unwrap();
+    let filled = ts.fill_missing_roles(&base);
+    assert_eq!(filled, vec![mpe_tileset::Role::Oneway, mpe_tileset::Role::Hazard]);
+    let after = keys(&ts);
+    for (i, code) in [(8 + 2, HAZARD), (8 + 3, HAZARD), (8 + 5, HAZARD), (16 + 3, ONE_WAY)] {
+        let t = ts.tile(&after[i]).unwrap_or_else(|| panic!("cell {i} has no tile: {after:?}"));
+        let role = if code == HAZARD { mpe_tileset::Role::Hazard } else { mpe_tileset::Role::Oneway };
+        assert_eq!(t.role, role);
+        assert!(!t.frames.is_empty());
+        assert!(ts.atlases[t.atlas as usize].is_some(), "the default atlas is appended");
+    }
+    // the tileset's own art stays: ground is still its own
+    assert_eq!(after[0], "ground");
+    assert_eq!(&after[..8], &before[..8]);
+    // a tileset that covers every collision role is left as it is
+    let mut d = load(&default_pkg()).value.unwrap();
+    let n = d.tiles.len();
+    assert!(d.fill_missing_roles(&base).is_empty());
+    assert_eq!(d.tiles.len(), n);
 }

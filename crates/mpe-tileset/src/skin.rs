@@ -297,11 +297,18 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
     else {
         return Outcome::fail(vec![Diag::error("SKIN_BAD_LEVEL", "level has no grid")]);
     };
-    let g = match decode_rle(w as u32, h as u32, o as i32, rle_s) {
+    // Checked before narrowing: a width of 2^32 + 1 would otherwise decode as a 1-wide grid
+    // while everything below sized itself from the JSON value.
+    let (Ok(w), Ok(h), Ok(o)) = (u32::try_from(w), u32::try_from(h), i32::try_from(o)) else {
+        return Outcome::fail(vec![Diag::error("SKIN_BAD_LEVEL", "grid width, height or origin_ty is out of range")]);
+    };
+    let g = match decode_rle(w, h, o, rle_s) {
         Ok(g) => g,
         Err(d) => return Outcome::fail(vec![d]),
     };
     let level_key = level["level_key"].as_str().unwrap_or("");
+    // From here on every size comes from the validated grid (at most 2^31 cells).
+    let (w, h, o) = (u64::from(g.width), u64::from(g.height), i64::from(g.origin_ty));
     let (wi, hi) = (w as i64, h as i64);
     let mut pal = Palette::new();
     let mut collision = vec![0u32; (w * h) as usize];

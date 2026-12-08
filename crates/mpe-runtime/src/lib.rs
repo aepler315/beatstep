@@ -43,6 +43,10 @@ pub struct Session {
     /// Events that arrived for a tick the simulation has not reached.
     pending: Vec<[i64; 3]>,
     waiting: bool,
+    /// A death not yet returned by `advance_to` / `catch_up`: one found while re-simulating
+    /// after a late input (sec 3.1) is reported by the next advance, so the shell still fades
+    /// and respawns (sec 4).
+    unreported_death: Option<(i64, i64)>,
     done: bool,
     pub late_events: u32,
     pub rollbacks: u64,
@@ -64,6 +68,7 @@ impl Session {
             recorded: Vec::new(),
             pending: Vec::new(),
             waiting: false,
+            unreported_death: None,
             done: false,
             late_events: 0,
             rollbacks: 0,
@@ -124,6 +129,7 @@ impl Session {
         match r {
             Stepped::Died => {
                 self.waiting = true;
+                self.unreported_death = Some(self.pl.respawn_ticks());
                 self.snaps.clear();
                 self.attempt.clear();
                 self.pending.clear();
@@ -159,12 +165,12 @@ impl Session {
         let mut a = Advance::default();
         while !self.done && !self.waiting && self.pl.tick < target && a.steps < max {
             a.steps += 1;
-            match self.step_once() {
-                Stepped::Died => a.died = Some(self.pl.respawn_ticks()),
-                Stepped::Goal => a.goal = true,
-                _ => {}
+            if self.step_once() == Stepped::Goal {
+                a.goal = true;
             }
         }
+        // A death in these steps, or in a rollback since the last advance.
+        a.died = self.unreported_death.take();
         a.behind = !self.done && !self.waiting && self.pl.tick < target;
         a
     }
@@ -172,10 +178,12 @@ impl Session {
     /// Audio has been scheduled from the count-in: the session follows the clock again.
     pub fn respawned(&mut self) {
         self.waiting = false;
+        self.unreported_death = None;
     }
 
     /// A button change at song time `song_us` (already corrected, 12 sec 1). Returns true when
-    /// it was applied by rolling back.
+    /// it was applied by rolling back. A death found while re-simulating is returned by the
+    /// next `advance_to` or `catch_up`.
     pub fn input(&mut self, song_us: i64, buttons: i64) -> bool {
         let (tick, sub) = tick_sub(song_us.max(0));
         self.input_at([tick, sub, buttons & 7])

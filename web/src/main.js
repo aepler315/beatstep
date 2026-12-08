@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { stepFrame } from './frame.js';
+import { applyInput, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -15,6 +15,7 @@ const SR = 22050; // canonical analysis rate: beat samples are at this rate
 
 const state = {
   tileset: null, // package bytes
+  defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
   song: null, // { name, beats, structure, rate, channels, frames, pcm, imported, source: the decoded PCM before any share's warp }
@@ -46,6 +47,11 @@ function status(text) {
   $('status').textContent = text;
 }
 
+/** Ends the running play session, if any, before the level or tileset it plays is replaced. */
+function endSession() {
+  if (state.stopSession) state.stopSession('');
+}
+
 const settings = {
   get offsetUs() {
     return Number(localStorage.getItem('mpe.audio_offset_us') || 0);
@@ -61,6 +67,7 @@ async function boot() {
   try {
     const r = await fetch('assets/default.mptiles');
     state.tileset = new Uint8Array(await r.arrayBuffer());
+    state.defaultTileset = state.tileset;
     state.view = new TilesetView(state.tileset);
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
@@ -103,6 +110,7 @@ async function generate() {
     status(`No level: ${JSON.stringify(out.diagnostics)}`);
     return;
   }
+  endSession();
   state.level = out;
   state.difficulty = d;
   showLevel(out);
@@ -258,13 +266,10 @@ async function play() {
   game.start(startAt * 1e6, s0);
   player.start(s0, startAt, assists.speed_permille);
 
-  const controls = new Controls(
-    (buttons, tMs) => {
-      if (!game.playing() && !game.waiting_for_respawn()) return;
-      game.input(game.heard_us(ctxUsAt(ctx, tMs)), buttons);
-    },
-    { oneButton: $('onebutton').checked },
-  );
+  // A change made while paused (page hidden) acts where play resumes (frame.js).
+  const controls = new Controls((buttons, tMs) => applyInput(game, ctxUsAt(ctx, tMs), buttons), {
+    oneButton: $('onebutton').checked,
+  });
   controls.attach($('screen'));
   // One-button mode holds right from the first tick (13 sec 9), before any input event.
   const held = controls.held();
@@ -273,12 +278,12 @@ async function play() {
   let deathAt = 0;
   let running = true;
 
-  const stop = (why) => {
+  // `finale`: the goal sound, played to its end before the context closes (13 sec 5).
+  const stop = (why, finale = null) => {
     if (running) {
       running = false;
       controls.detach();
-      player.stop();
-      ctx.close();
+      player.finish(finale);
       document.onvisibilitychange = null;
       $('resume').onclick = null;
       $('stop').onclick = null;
@@ -329,10 +334,9 @@ async function play() {
         game.pause(now);
       }
       if (r[5] || game.done()) {
-        player.blip(state.view ? state.view.sfx('goal') : null);
         const rep = JSON.parse(game.report());
         showReport(rep, game.replay());
-        stop(`Cleared: grade ${rep.grade}.`);
+        stop(`Cleared: grade ${rep.grade}.`, state.view ? state.view.sfx('goal') : null);
         return;
       }
     } else if (game.waiting_for_respawn() && performance.now() >= fadeUntil) {
@@ -368,9 +372,13 @@ async function useTileset(r) {
     status(`That tileset was not used: ${warn.join(', ') || 'it did not load'}.`);
     return;
   }
+  endSession();
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.view = new TilesetView(r.bytes);
+  // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
+  // as in a shared level with hazards on a tileset that allows none
+  if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}.`);

@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_MANIFEST: usize = 4 << 20;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_TILES: usize = 65_536;
+/// Cap on one sound's decoded samples, all channels together (2^22 f32 = 16 MiB, about 47 s of
+/// 44.1 kHz stereo). A tiny FLAC of one constant value can expand to gigabytes, which none of
+/// the ZIP or PNG caps see, so decoding stops here and the event is silent (SPEC-NOTES 45c).
+pub const SFX_MAX_DECODED_SAMPLES: u64 = 1 << 22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -153,6 +157,47 @@ pub struct Tileset {
 impl Tileset {
     pub fn tile(&self, key: &str) -> Option<&Tile> {
         self.tiles.iter().find(|t| t.key == key)
+    }
+
+    /// Prefix of the keys `fill_missing_roles` copies in.
+    pub const FILL_PREFIX: &'static str = "default:";
+
+    /// Collision roles with no usable tile for every zone take `base`'s tiles (11 sec 8: the
+    /// default tileset's art fills missing roles). A level made with other tile rules, such as a
+    /// shared one with hazards for a tileset that allows none, then still shows every solid,
+    /// one-way and hazard cell. Copied tiles keep their frames and autotile group, with keys and
+    /// group names prefixed by `FILL_PREFIX`, `base`'s atlases appended and no zone. Returns the
+    /// roles filled. Collision and ids are unchanged (SPEC-NOTES).
+    pub fn fill_missing_roles(&mut self, base: &Tileset) -> Vec<Role> {
+        let usable =
+            |ts: &Tileset, r: Role| ts.tiles.iter().any(|t| t.role == r && t.zone.is_none() && !t.frames.is_empty());
+        let roles: Vec<Role> = [Role::Solid, Role::Oneway, Role::Hazard]
+            .into_iter()
+            .filter(|&r| !usable(self, r) && usable(base, r))
+            .collect();
+        if roles.is_empty() {
+            return roles;
+        }
+        let pre = Self::FILL_PREFIX;
+        let shift = self.atlases.len() as u64;
+        self.atlases.extend(base.atlases.iter().cloned());
+        self.atlas_files.extend(base.atlas_files.iter().cloned());
+        for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && !t.frames.is_empty()) {
+            let mut c = t.clone();
+            c.key = format!("{pre}{}", t.key);
+            c.atlas = t.atlas.saturating_add(shift);
+            c.zone = None;
+            if let Some(g) = &t.autotile {
+                if let Some(grp) = base.autotile.get(g) {
+                    let mut grp = grp.clone();
+                    grp.map.values_mut().for_each(|k| *k = format!("{pre}{k}"));
+                    self.autotile.insert(format!("{pre}{g}"), grp);
+                }
+                c.autotile = Some(format!("{pre}{g}"));
+            }
+            self.tiles.push(c);
+        }
+        roles
     }
 
     /// Jump height, full-jump distance at run speed and air time (11 sec 4), in thousandths of a
@@ -850,10 +895,23 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
             c.warn("TS_MISSING_FILE", &path, format!("{file} is not in the package; the event is silent"));
             continue;
         };
-        let r = mpe_ingest::ingest_bytes(data, Some(file));
-        if r.value.is_none() {
-            c.warn("TS_BAD_SOUND", &path, format!("{file} cannot be decoded; the event is silent"));
-            continue;
+        // Only the decode is checked: the canonical (downmixed, resampled) copy a song gets is
+        // never built, and decoding stops at the sound budget before the PCM grows past it.
+        let ext = file.rsplit_once('.').map(|(_, e)| e);
+        match mpe_ingest::decode::decode_capped(data, ext, SFX_MAX_DECODED_SAMPLES) {
+            Ok(d) if d.too_long => {
+                c.warn(
+                    "TS_BAD_SOUND",
+                    &path,
+                    format!("{file} decodes to more than {SFX_MAX_DECODED_SAMPLES} samples; the event is silent"),
+                );
+                continue;
+            }
+            Ok(d) if (mpe_ingest::MIN_SOURCE_RATE..=mpe_ingest::MAX_SOURCE_RATE).contains(&d.pcm.rate) => {}
+            _ => {
+                c.warn("TS_BAD_SOUND", &path, format!("{file} cannot be decoded; the event is silent"));
+                continue;
+            }
         }
         sfx.insert(ev.clone(), data.clone());
     }

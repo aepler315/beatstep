@@ -328,3 +328,19 @@ fn an_accepted_speed_hypothesis_beats_a_rejected_plain_match() {
     assert_eq!(m.candidate.as_deref(), Some("sped"));
     assert!((m.speed_ppm + 20_000).abs() < 5_000, "{m:?}");
 }
+
+#[test]
+fn a_print_that_repeats_one_hash_is_not_paired_out_of_memory() {
+    // an imported excerpt may hold one hash thousands of times; against a query that repeats
+    // it too, every pairing used to be materialized (here 6 million, with no bound on larger
+    // shares). Past the pair budget the comparison is skipped with a warning.
+    let h = 5 << 15 | 9 << 6 | 7;
+    let d: Vec<Record> = (0..3000u32).map(|t| (h, t)).collect();
+    let p = Print::from_artifact(&artifact(&d, 3000, None)).unwrap();
+    assert_eq!(p.records.len(), 3000);
+    let records: Vec<Record> = (0..2000u32).map(|t| (h, t)).collect();
+    let q = Query { peaks: Vec::new(), records, frames: 2000, onset: Vec::new(), samples: 30 * 22_050 };
+    let m = match_one(&q, &p);
+    assert!(m.diags.iter().any(|d| d.code == "FP_TOO_MANY_PAIRS"), "{:?}", m.diags);
+    assert!(!m.value.unwrap().matched);
+}

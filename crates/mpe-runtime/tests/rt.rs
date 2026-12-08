@@ -5,7 +5,7 @@
 use mpe_gen::plan::Song;
 use mpe_physics::PhysicsProfile;
 use mpe_runtime::{LoopMap, Session, Timeline};
-use mpe_score::{play, score, tick_sub, tick_us, Assists, Level, Run, RunEvent, RIGHT};
+use mpe_score::{play, score, tick_sub, tick_us, Assists, Level, Run, RunEvent, JUMP, RIGHT};
 use serde_json::Value;
 
 fn fixture(n: &str) -> Value {
@@ -322,6 +322,51 @@ fn rt05_respawn_count_in_then_back_on_the_golden_path() {
         assert_eq!([e[1], e[2], e[3], e[4]], [gb.x, gb.y, gb.vx as i64, gb.vy as i64], "tick {}", e[0]);
     }
     // The replay reproduces the run, death included.
+    let r = mpe_score::score_replay(&f.level, &f.beats, &f.p, &s.replay()).unwrap();
+    assert_eq!(r, s.report());
+    assert_eq!(r["deaths"], 1);
+}
+
+/// 13 sec 3.1 and 4: a late input that kills the player while the runtime re-simulates still
+/// comes back from the next frame as a death, so the shell fades and respawns instead of
+/// playing on while the session waits for a respawn that never comes.
+#[test]
+fn rt05_death_found_in_a_rollback_is_reported_by_the_next_frame() {
+    let f = fx(4);
+    let l = f.l();
+    let g = l.golden_events(&f.song());
+    // Play the golden path to 59 ticks past a jump press, then learn (late) that the press was
+    // let go within the same tick. Find a jump whose loss kills inside the rollback window.
+    let mut found = None;
+    for e in g.iter().filter(|e| e[2] & JUMP != 0) {
+        let mut s = f.session();
+        for x in &g {
+            s.input_at(*x);
+        }
+        let a = s.catch_up(e[0] + 59);
+        assert!(a.died.is_none() && !s.waiting_for_respawn(), "the golden path survives");
+        assert!(s.input_at([e[0], 0, e[2] & !JUMP]), "applied by rolling back");
+        if s.waiting_for_respawn() {
+            found = Some((s, e[0]));
+            break;
+        }
+    }
+    let (mut s, t) = found.expect("losing some jump kills within 250 ms");
+    let a = s.advance_to(t + 60);
+    assert_eq!(a.steps, 0, "no steps while waiting for the respawn");
+    assert!(!a.behind);
+    let (count_in, cp) = a.died.expect("the next frame reports the death");
+    assert_eq!((count_in, cp), s.player().respawn_ticks());
+    assert_eq!(s.tick(), count_in);
+    assert_eq!(s.advance_to(t + 120).died, None, "reported once");
+
+    // Fade, count in, and finish on the golden path from the checkpoint.
+    s.respawned();
+    for e in g.iter().filter(|e| e[0] >= cp) {
+        s.input_at(*e);
+    }
+    s.catch_up(g.last().unwrap()[0] + 60 * 240);
+    assert!(s.done() && s.player().deaths == 1);
     let r = mpe_score::score_replay(&f.level, &f.beats, &f.p, &s.replay()).unwrap();
     assert_eq!(r, s.report());
     assert_eq!(r["deaths"], 1);
