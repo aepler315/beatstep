@@ -44,6 +44,10 @@ pub const LONG_FILE_SECONDS: u64 = 20 * 60;
 pub const TOO_LONG_SECONDS: u64 = 3 * 3600;
 /// Peak below this many dBFS counts as silent.
 pub const SILENT_DBFS: f64 = -90.0;
+/// Source rates the resampler accepts. The kernel has `32·M + 1` taps, so a damaged header
+/// with a rate in the millions would take seconds and gigabytes to build (found by ING-08).
+pub const MIN_SOURCE_RATE: u32 = 4_000;
+pub const MAX_SOURCE_RATE: u32 = 384_000;
 
 fn file_sha256(bytes: &[u8]) -> String {
     format!("sha256:{}", mpe_core::sha256_hex(bytes))
@@ -139,6 +143,13 @@ pub fn length_class(frames: u64, rate: u32) -> Length {
 }
 
 fn finish(pcm: SourcePcm, sha: String, file_bytes: u64, extra: Value, mut diags: Diagnostics) -> Outcome<Ingested> {
+    if !(MIN_SOURCE_RATE..=MAX_SOURCE_RATE).contains(&pcm.rate) {
+        diags.push(Diag::error(
+            "ING_UNSUPPORTED",
+            format!("This file says its sample rate is {} Hz, which is outside 4 000 to 384 000 Hz.", pcm.rate),
+        ));
+        return Outcome::fail(diags);
+    }
     let frames = pcm.frames() as u64;
     match length_class(frames, pcm.rate) {
         Length::TooLong => {
