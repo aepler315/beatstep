@@ -178,6 +178,10 @@ pub fn keys(inp: &GenInput) -> (String, String) {
     if shape.weights != unbound.weights {
         pk["verb_weights"] = json!(shape.weights);
     }
+    // A settle time inside every section's pad and the intro run moves no action.
+    if shape.settle_ticks > plan::settle_free_ticks(&Song::from_beats(inp.beats), inp.structure) {
+        pk["settle_ticks"] = json!(shape.settle_ticks);
+    }
     let mut lk = json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "physics": inp.physics_id, "rules": inp.rules.id(), "gen": GEN_VERSION, "params": params,
@@ -203,7 +207,8 @@ pub fn min_flight(p: &PhysicsProfile) -> i64 {
 /// `make_plan` both read it from here, so the key covers everything the plan takes from them.
 pub fn plan_shape(inp: &GenInput) -> plan::Shape {
     let diff = difficulty(inp.params.difficulty);
-    plan::Shape::new(&diff, inp.rules, min_flight(inp.physics), inp.physics.air_jumps > 0)
+    let settle = world::Runner::new(inp.physics, 0, SPAWN_X).settle_ticks();
+    plan::Shape::new(&diff, inp.rules, min_flight(inp.physics), inp.physics.air_jumps > 0, settle)
 }
 
 /// Build the musical plan only (used by GEN-03 and the CLI).

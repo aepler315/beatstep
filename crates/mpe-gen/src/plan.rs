@@ -386,14 +386,18 @@ pub struct Shape {
     pub min_spacing: i64,
     /// Motif verb weights after the rules' and physics' prerequisites (`verb_weights`).
     pub weights: [u32; 6],
+    /// Ticks from the level start until the golden runner reaches run speed: no action before
+    /// it (SPEC-NOTES 34j).
+    pub settle_ticks: i64,
 }
 
 impl Shape {
     /// `min_flight` is the landing tick of the 1-tick-hold jump at Δy = 0.
-    pub fn new(diff: &Difficulty, rules: &TileRules, min_flight: i64, air_jumps: bool) -> Shape {
+    pub fn new(diff: &Difficulty, rules: &TileRules, min_flight: i64, air_jumps: bool, settle_ticks: i64) -> Shape {
         Shape {
             min_spacing: rate_spacing(diff).max(min_flight.saturating_add(2)),
             weights: verb_weights(diff, rules, air_jumps),
+            settle_ticks,
         }
     }
 
@@ -402,7 +406,7 @@ impl Shape {
     pub fn unbound(diff: &Difficulty) -> Shape {
         let mut rules = TileRules::default_for("");
         rules.allow_hazards = true;
-        Shape { min_spacing: rate_spacing(diff), weights: verb_weights(diff, &rules, true) }
+        Shape { min_spacing: rate_spacing(diff), weights: verb_weights(diff, &rules, true), settle_ticks: 0 }
     }
 }
 
@@ -650,6 +654,41 @@ pub fn span(song: &Song) -> (i64, i64) {
     (start_tick, sample_to_tick(song.end_sample))
 }
 
+/// First tick a section may hold an action, before the runner's settle time: its landing pad
+/// (nothing before the section's second beat), and for the first section the intro run.
+fn section_earliest(song: &Song, sec: &Section, bars: &Bars) -> i64 {
+    let r = TICK_HZ;
+    let (start_tick, end_tick) = span(song);
+    // With no second beat (a beatless song is one free-play section) the pad is one default
+    // beat after the section start, so free play still gets its time-based points.
+    let pad_end = if sec.start_beat + 1 < song.n() {
+        song.ticks[sec.start_beat + 1]
+    } else {
+        sample_to_tick(sec.start_sample) + song.beat_ticks(sec.start_beat)
+    };
+    let mut earliest = pad_end;
+    if sec.index == 0 {
+        // Intro run: max(2 s, one bar); without beats there is no bar.
+        let bar = if song.n() > 0 {
+            let (bs, m) = bars.of_beat[0];
+            song.ticks.get(bs + m).copied().unwrap_or(end_tick) - song.ticks[bs]
+        } else {
+            0
+        };
+        earliest = earliest.max(start_tick + (2 * r).max(bar));
+    }
+    earliest
+}
+
+/// Ticks after the level start before which no section may hold an action anyway. A runner
+/// that settles by then plans exactly as one that settles at once, so `keys` names the settle
+/// time only when it is later (SPEC-NOTES 34j).
+pub fn settle_free_ticks(song: &Song, structure: &Value) -> i64 {
+    let (secs, bars) = sections(song, structure);
+    let (start_tick, _) = span(song);
+    secs.iter().map(|sec| section_earliest(song, sec, &bars)).min().map(|e| e - start_tick).unwrap_or(0)
+}
+
 /// Build the plan.
 pub fn plan(inp: &PlanInputs) -> Plan {
     let song = inp.song;
@@ -662,25 +701,9 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     let mut phrase_base = 0;
     for sec in &sections {
         let mut pts = section_grid(inp, sec, &bars, phrase_base, &mut grid_ticks);
-        // Landing pad: nothing before the section's second beat; intro run before the first action.
-        // With no second beat (a beatless song is one free-play section) the pad is one default
-        // beat after the section start, so free play still gets its time-based points.
-        let pad_end = if sec.start_beat + 1 < song.n() {
-            song.ticks[sec.start_beat + 1]
-        } else {
-            sample_to_tick(sec.start_sample) + song.beat_ticks(sec.start_beat)
-        };
-        let mut earliest = pad_end;
-        if sec.index == 0 {
-            // Intro run: max(2 s, one bar); without beats there is no bar.
-            let bar = if song.n() > 0 {
-                let (bs, m) = bars.of_beat[0];
-                song.ticks.get(bs + m).copied().unwrap_or(end_tick) - song.ticks[bs]
-            } else {
-                0
-            };
-            earliest = earliest.max(start_tick + (2 * r).max(bar));
-        }
+        // Nothing airborne before the runner is at run speed: `X(t)` keeps ground acceleration,
+        // a body in the air takes the air acceleration (SPEC-NOTES 34j).
+        let earliest = section_earliest(song, sec, &bars).max(start_tick.saturating_add(inp.shape.settle_ticks));
         let mut latest = sample_to_tick(sec.end_sample) - min_spacing;
         if sec.index + 1 == sections.len() {
             // Room for the last landing before the goal (the geometry treats the goal as the next action).
