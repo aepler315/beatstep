@@ -358,12 +358,20 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         if cur < tx1 || free_cols.is_empty() {
             zones.push(zone(cur, tx1, s.free_play));
         }
-        let first_sample = if song.n() > 0 { song.beats[s.start_beat.min(song.n() - 1)] } else { 0 };
-        let c = runner.col(sample_to_tick(first_sample)).max(0);
-        let spot = (c..width).find(|&x| st.cols[x as usize].top.is_some() && !st.cols[x as usize].hazard);
-        if let Some(x) = spot {
-            checkpoints
-                .push(json!({"tx": x, "ty": st.cols[x as usize].top.unwrap(), "sample": first_sample, "section": i}));
+        // The checkpoint stands at its sample's column (13 sec 4 resumes the song there). Geometry
+        // keeps the first beat's column solid; should it not be, the first beat of the section
+        // whose column is solid takes it, so column and sample never drift apart (SPEC-NOTES 34g).
+        let solid =
+            |x: i64| (0..width).contains(&x) && st.cols[x as usize].top.is_some() && !st.cols[x as usize].hazard;
+        let first = if song.n() > 0 { s.start_beat.min(song.n() - 1) } else { 0 };
+        let last = if song.n() > 0 { s.end_beat.clamp(first + 1, song.n()) } else { 1 };
+        let spot = (first..last).find_map(|k| {
+            let smp = if song.n() > 0 { song.beats[k] } else { 0 };
+            let x = runner.col(sample_to_tick(smp)).max(0);
+            solid(x).then_some((x, smp))
+        });
+        if let Some((x, smp)) = spot {
+            checkpoints.push(json!({"tx": x, "ty": st.cols[x as usize].top.unwrap(), "sample": smp, "section": i}));
         }
     }
     // Collectibles (10 sec 9).

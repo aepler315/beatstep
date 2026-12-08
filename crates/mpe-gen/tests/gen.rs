@@ -344,6 +344,34 @@ fn gen08b_long_late_holds_leave_the_next_press_alive() {
     assert!(checked > 100, "only {checked} pairs checked");
 }
 
+/// Checkpoints stand at their sample's column (10 sec 4.2, 13 sec 4): a section's checkpoint is
+/// at the column where its zone starts, on solid ground (SPEC-NOTES 34g). The d4 salt 0 click
+/// level used to move section 2's checkpoint four columns past a pit and keep its sample.
+#[test]
+fn gen10b_checkpoints_stay_on_their_sample() {
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    let mut checked = 0;
+    for (fx, sx) in [("beats_click_120", "structure_ABABCB"), ("beats_ramp_90_150", "structure_ABABCB")] {
+        for d in 1..=5u8 {
+            for salt in 0..3u32 {
+                let o = gen_with(&fixture(fx), &fixture(sx), &p, &rules, &GenParams::with(d, salt));
+                let zones = o.level["zones"].as_array().unwrap();
+                for cp in o.level["checkpoints"].as_array().unwrap() {
+                    let sec = cp["section"].as_u64().unwrap();
+                    if sec == 0 {
+                        continue;
+                    }
+                    let z = zones.iter().find(|z| z["section"].as_u64() == Some(sec)).unwrap();
+                    assert_eq!(cp["tx"], z["tx0"], "{fx} d{d} salt {salt}: section {sec} checkpoint {cp}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked >= 60, "only {checked} checkpoints checked");
+}
+
 #[test]
 fn gen09_free_play_is_unjudged() {
     let n = 128;

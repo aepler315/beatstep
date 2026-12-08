@@ -4,6 +4,7 @@ use crate::config::{Difficulty, GenParams, PitRule, Pits, TileRules};
 use crate::plan::{Class, Plan, Planned, Verb};
 use crate::world::{Col, HeightWorld, Runner, FLOOR_TY};
 use mpe_core::decimal::round_div64;
+use mpe_core::time::sample_to_tick;
 use mpe_core::{derive_seed, Pcg32, TICK_HZ};
 use mpe_physics::jump::solve_with_table;
 use mpe_physics::sim::col;
@@ -496,6 +497,16 @@ impl<'a> Geo<'a> {
                 Verb::Drop => unreachable!(),
             }
         };
+        // Landing pads (10 sec 2.3, 4.2): no gap or hazard covers a section's first-beat column,
+        // where its checkpoint stands (SPEC-NOTES 34g).
+        if gap_kind != 0
+            && self.plan.sections.iter().any(|s| {
+                let c = self.runner.col(sample_to_tick(s.start_sample)).max(0);
+                c > e && c < a
+            })
+        {
+            return self.rej("checkpoint_pad");
+        }
         let mut extra: Vec<Col> = Vec::new();
         let base = st.cols.len() as i64;
         let mut pit = None;
