@@ -56,3 +56,15 @@ pub fn bench_physics(n: u32) -> f64 {
     }
     b.x as f64
 }
+
+/// Ingest report for a file's bytes (see `mpe_ingest::ingest_report`), as JSON.
+#[wasm_bindgen]
+pub fn ingest_report(bytes: &[u8], name: &str) -> String {
+    mpe_ingest::ingest_report(bytes, Some(name)).to_string()
+}
+
+/// Determinism lines for one audio file (same as `mpe-cli determinism-check`), joined by `\n`.
+#[wasm_bindgen]
+pub fn audio_lines(name: &str, bytes: &[u8]) -> String {
+    mpe_beat::selftest::audio_lines(name, bytes).join("\n")
+}

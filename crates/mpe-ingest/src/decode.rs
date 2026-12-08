@@ -1,0 +1,320 @@
+//! Container and codec decoding with Symphonia (spec 05 sec 2.1).
+//!
+//! Symphonia is built without its SIMD features, so every target takes the same scalar
+//! code paths. MP3 and Vorbis trim encoder delay and padding inside the decoder from the
+//! packet trim fields; MP4 gapless data (`iTunSMPB`, else the edit list) is read here
+//! because Symphonia's MP4 reader does not report it.
+
+use std::io::Cursor;
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+/// Decoded source PCM at its native rate, interleaved f32.
+#[derive(Debug, Clone)]
+pub struct SourcePcm {
+    pub rate: u32,
+    pub channels: usize,
+    pub data: Vec<f32>,
+}
+
+impl SourcePcm {
+    pub fn frames(&self) -> usize {
+        self.data.len().checked_div(self.channels).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Decoded {
+    pub pcm: SourcePcm,
+    pub container: &'static str,
+    pub codec: String,
+    pub delay_trimmed: u64,
+    /// True when the container or decoder signalled gapless information.
+    pub gapless_info: bool,
+    pub lossy: bool,
+    /// A packet failed or the stream ended early; what was valid is kept.
+    pub partial: bool,
+    /// Decoding stopped at `MAX_DECODED_SAMPLES`.
+    pub too_long: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeFailure {
+    /// No container or codec Symphonia can read (Opus, HE-AAC, unknown data).
+    Unsupported(String),
+}
+
+fn container_name(short: &str) -> &'static str {
+    match short {
+        "wave" | "wav" | "riff" => "wav",
+        "flac" => "flac",
+        "mp3" | "mpa" | "mp2" | "mp1" => "mp3",
+        "ogg" => "ogg",
+        "isomp4" | "mp4" => "mp4",
+        "aiff" => "aiff",
+        "caf" => "caf",
+        _ => "other",
+    }
+}
+
+/// Cap on decoded samples, all channels together (2^29 f32 = 2 GiB), so a long or hostile
+/// file cannot exhaust memory. Hitting it reports `ING_TOO_LONG`.
+pub const MAX_DECODED_SAMPLES: u64 = 1 << 29;
+
+pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<Decoded, DecodeFailure> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let mut hint = Hint::new();
+    if let Some(e) = ext_hint {
+        hint.with_extension(e);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| DecodeFailure::Unsupported(e.to_string()))?;
+    let container = container_name(format.format_info().short_name);
+    let track =
+        format.default_track(TrackType::Audio).ok_or_else(|| DecodeFailure::Unsupported("no audio track".into()))?;
+    let track_id = track.id;
+    let expected_frames = track.num_frames;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| DecodeFailure::Unsupported("no audio codec parameters".into()))?
+        .clone();
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| DecodeFailure::Unsupported(e.to_string()))?;
+    let codec = decoder.codec_info().short_name.to_string();
+    let lossy = matches!(codec.as_str(), "mp3" | "mp2" | "mp1" | "aac" | "vorbis");
+
+    let mut rate = params.sample_rate.unwrap_or(0);
+    let mut channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(0);
+    let mut data: Vec<f32> = Vec::new();
+    let mut planar: Vec<Vec<f32>> = Vec::new();
+    let mut partial = false;
+    let mut trimmed: u64 = 0;
+    let mut gapless = false;
+    let mut too_long = false;
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(Error::ResetRequired) => break,
+            Err(_) => {
+                partial = true;
+                break;
+            }
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        if packet.trim_start.get() > 0 || packet.trim_end.get() > 0 {
+            gapless = true;
+            trimmed += packet.trim_start.get();
+        }
+        match decoder.decode(&packet) {
+            Ok(buf) => {
+                let spec = buf.spec();
+                let ch = spec.channels().count();
+                if rate == 0 {
+                    rate = spec.rate();
+                }
+                if channels == 0 {
+                    channels = ch;
+                }
+                if ch != channels || spec.rate() != rate {
+                    // A mid-stream format change: keep what we have.
+                    partial = true;
+                    break;
+                }
+                buf.copy_to_vecs_planar::<f32>(&mut planar);
+                let frames = buf.frames();
+                if (data.len() + frames * ch) as u64 > MAX_DECODED_SAMPLES {
+                    too_long = true;
+                    break;
+                }
+                data.reserve(frames * ch);
+                for f in 0..frames {
+                    for plane in planar.iter().take(ch) {
+                        data.push(plane[f]);
+                    }
+                }
+            }
+            Err(Error::DecodeError(_)) | Err(Error::IoError(_)) => {
+                partial = true;
+                continue;
+            }
+            Err(_) => {
+                partial = true;
+                break;
+            }
+        }
+    }
+    if rate == 0 || channels == 0 {
+        return Err(DecodeFailure::Unsupported("stream has no sample rate or channels".into()));
+    }
+    // A stream that ends cleanly but well short of the length its header promised was cut
+    // off (spec 15 ING-07). MP3 lengths count only when an Xing, Info or VBRI tag gave them;
+    // otherwise Symphonia estimates them from the bitrate.
+    let length_trusted = container != "mp3" || mp3_has_length_tag(bytes);
+    if let (Some(n), true) = (expected_frames, length_trusted && !too_long) {
+        let got = (data.len() / channels) as u64;
+        if got + SHORT_TOLERANCE < n {
+            partial = true;
+        }
+    }
+
+    let mut pcm = SourcePcm { rate, channels, data };
+    if container == "mp4" {
+        if let Some((delay, total)) = mp4_gapless(bytes) {
+            gapless = true;
+            let d = (delay as usize).min(pcm.frames());
+            pcm.data.drain(..d * channels);
+            trimmed += delay;
+            if let Some(t) = total {
+                let keep = (t as usize).min(pcm.frames());
+                pcm.data.truncate(keep * channels);
+            }
+        }
+    }
+    Ok(Decoded { pcm, container, codec, delay_trimmed: trimmed, gapless_info: gapless, lossy, partial, too_long })
+}
+
+/// Frames a stream may fall short of its stated length before it counts as truncated
+/// (two MP3 granule pairs, which covers decoder flush differences).
+const SHORT_TOLERANCE: u64 = 2304;
+
+/// True when the first MPEG frame after any ID3v2 tag carries an Xing, Info or VBRI tag.
+fn mp3_has_length_tag(b: &[u8]) -> bool {
+    let mut at = 0usize;
+    if b.len() >= 10 && &b[..3] == b"ID3" {
+        let size = b[6..10].iter().fold(0usize, |a, &x| (a << 7) | usize::from(x & 0x7f));
+        at = 10 + size + if b[5] & 0x10 != 0 { 10 } else { 0 };
+    }
+    let window = b.get(at..b.len().min(at + 4096)).unwrap_or(&[]);
+    window.windows(4).any(|w| w == b"Xing" || w == b"Info" || w == b"VBRI")
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn be64(b: &[u8], at: usize) -> Option<u64> {
+    b.get(at..at + 8).map(|s| u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+}
+
+/// Iterate the boxes in `b`, returning `(type, payload)` pairs.
+fn boxes(b: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= b.len() {
+        let size32 = be32(b, at).unwrap_or(0) as u64;
+        let ty = [b[at + 4], b[at + 5], b[at + 6], b[at + 7]];
+        let (hdr, size) = match size32 {
+            0 => (8u64, (b.len() - at) as u64),
+            1 => match be64(b, at + 8) {
+                Some(s) => (16, s),
+                None => break,
+            },
+            s => (8, s),
+        };
+        if size < hdr || at as u64 + size > b.len() as u64 {
+            break;
+        }
+        out.push((ty, &b[at + hdr as usize..at + size as usize]));
+        at += size as usize;
+    }
+    out
+}
+
+fn find_path<'a>(b: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+    let (first, rest) = path.split_first()?;
+    for (ty, payload) in boxes(b) {
+        if &ty == *first {
+            if rest.is_empty() {
+                return Some(payload);
+            }
+            // `meta` is a full box: 4 bytes of version and flags before its children.
+            let inner = if &ty == b"meta" { payload.get(4..)? } else { payload };
+            if let Some(r) = find_path(inner, rest) {
+                return Some(r);
+            }
+        }
+    }
+    None
+}
+
+/// `(encoder delay, original length)` from `iTunSMPB`, else `(edit list media_time, None)`.
+pub fn mp4_gapless(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
+    if let Some(v) = itunsmpb(bytes) {
+        return Some(v);
+    }
+    // moov/trak/edts/elst: take the first edit with media_time >= 0 (empty edits are -1).
+    // Its segment_duration (movie timescale) gives the length to keep.
+    let moov = find_path(bytes, &[b"moov"])?;
+    let movie_ts = find_path(moov, &[b"mvhd"]).and_then(timescale)?;
+    for (ty, trak) in boxes(moov) {
+        if &ty != b"trak" {
+            continue;
+        }
+        let Some(elst) = find_path(trak, &[b"edts", b"elst"]) else { continue };
+        let media_ts = find_path(trak, &[b"mdia", b"mdhd"]).and_then(timescale)?;
+        let version = *elst.first()?;
+        let count = be32(elst, 4)? as usize;
+        let mut at = 8usize;
+        for _ in 0..count.min(64) {
+            let (seg, media_time): (u64, i64) = if version == 1 {
+                let v = (be64(elst, at)?, be64(elst, at + 8)? as i64);
+                at += 20;
+                v
+            } else {
+                let v = (be32(elst, at)? as u64, be32(elst, at + 4)? as i32 as i64);
+                at += 12;
+                v
+            };
+            if media_time >= 0 {
+                if media_time == 0 {
+                    return None;
+                }
+                let total = (seg as u128 * media_ts as u128 / movie_ts.max(1) as u128) as u64;
+                return Some((media_time as u64, if total > 0 { Some(total) } else { None }));
+            }
+        }
+    }
+    None
+}
+
+/// Timescale field of an `mvhd` or `mdhd` full box payload.
+fn timescale(b: &[u8]) -> Option<u32> {
+    match *b.first()? {
+        1 => be32(b, 20),
+        _ => be32(b, 12),
+    }
+}
+
+fn itunsmpb(bytes: &[u8]) -> Option<(u64, Option<u64>)> {
+    let ilst = find_path(bytes, &[b"moov", b"udta", b"meta", b"ilst"])?;
+    for (ty, item) in boxes(ilst) {
+        if &ty != b"----" {
+            continue;
+        }
+        let parts = boxes(item);
+        let named = parts.iter().any(|(t, p)| t == b"name" && p.get(4..) == Some(b"iTunSMPB".as_slice()));
+        if !named {
+            continue;
+        }
+        let data = parts.iter().find(|(t, _)| t == b"data")?.1;
+        let text = std::str::from_utf8(data.get(8..)?).ok()?;
+        let f: Vec<u64> = text.split_whitespace().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
+        // fields: 0, delay, padding, original length (hex)
+        if f.len() >= 4 {
+            return Some((f[1], if f[3] > 0 { Some(f[3]) } else { None }));
+        }
+    }
+    None
+}

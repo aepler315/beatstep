@@ -1,6 +1,8 @@
 [workspace]
+exclude = ["vendor"]
 resolver = "2"
-members = ["crates/mpe-core", "crates/mpe-physics", "crates/mpe-cli", "crates/mpe-wasm"]
+members = [
+  "crates/mpe-ingest", "crates/mpe-beat","crates/mpe-core", "crates/mpe-physics", "crates/mpe-cli", "crates/mpe-wasm"]
 
 [workspace.package]
 edition = "2021"
@@ -14,6 +16,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.23"
 mpe-core = { path = "crates/mpe-core" }
+mpe-ingest = { path = "crates/mpe-ingest" }
+mpe-beat = { path = "crates/mpe-beat" }
 mpe-physics = { path = "crates/mpe-physics" }
 
 [profile.release]
@@ -24,3 +28,12 @@ lto = "thin"
 
 [profile.dev]
 opt-level = 1
+
+# Symphonia with its float tables routed through the pinned pure-Rust libm, so lossy
+# decoding is bit-identical on every target. Rebuild with tools/vendor_symphonia.py.
+[patch.crates-io]
+symphonia-core = { path = "vendor/symphonia-core" }
+symphonia-bundle-mp3 = { path = "vendor/symphonia-bundle-mp3" }
+symphonia-codec-aac = { path = "vendor/symphonia-codec-aac" }
+symphonia-codec-vorbis = { path = "vendor/symphonia-codec-vorbis" }
+symphonia-format-ogg = { path = "vendor/symphonia-format-ogg" }

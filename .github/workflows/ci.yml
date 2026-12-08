@@ -54,6 +54,8 @@ jobs:
         run: cargo run --release --locked -p mpe-cli -- vectors spec/vectors
       - name: Physics speed (report)
         run: cargo run --release --locked -p mpe-cli -- bench-physics
+      - name: Render the synthetic determinism audio (corpus/gen, checked by sha256)
+        run: python3 -I corpus/scripts/pulse.py corpus/gen --set determinism
       - name: Determinism check
         run: cargo run --release --locked -p mpe-cli -- determinism-check corpus/manifest.json > det-${{ matrix.target }}.txt
       - uses: actions/upload-artifact@v4
@@ -80,12 +82,52 @@ jobs:
         run: |
           cargo build --release --locked -p mpe-wasm --target wasm32-unknown-unknown
           wasm-bindgen --target nodejs --out-dir target/wasm-node target/wasm32-unknown-unknown/release/mpe_wasm.wasm
+      - name: Render the synthetic determinism audio (corpus/gen, checked by sha256)
+        run: python3 -I corpus/scripts/pulse.py corpus/gen --set determinism
       - name: Determinism check in wasm (and physics speed)
         run: MPE_BENCH=1 node tools/wasm/determinism-node.mjs target/wasm-node corpus/manifest.json > det-wasm32-node.txt
       - uses: actions/upload-artifact@v4
         with:
           name: det-wasm32-node
           path: det-wasm32-node.txt
+
+  beat-eval:
+    name: beat accuracy (BEAT-01..08)
+    runs-on: ubuntu-latest
+    # BEAT-04 (one octave case) and BEAT-08 (7/8 downbeats) are known failures, listed in
+    # docs/STATUS.md. The job gates on every test and shows red when one fails, but does not
+    # block the PR until the classic tracker is fixed or the neural tier lands.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p mpe-cli
+      - name: Render the gate tracks
+        run: python3 -I corpus/scripts/pulse.py "$RUNNER_TEMP/pulse" --set gates
+      - name: Evaluate
+        run: python3 -I tools/eval_beats.py "$RUNNER_TEMP/pulse" --cli target/release/mpe-cli --json beat-eval.json --gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: beat-eval
+          path: beat-eval.json
+
+  fuzz-smoke:
+    name: decoder fuzz smoke (ING-08)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p mpe-cli
+      - name: Fuzz for 3 minutes (seed is the run number, so a failure replays)
+        run: target/release/mpe-cli fuzz-ingest 180 ${{ github.run_number }} fuzz-out corpus/audio/*
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: fuzz-out
 
   miri:
     name: miri (DET-08, integer modules)

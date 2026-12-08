@@ -3,3 +3,4 @@ node_modules/
 /web/dist
 *.wasm
 __pycache__/
+/corpus/gen

@@ -1,9 +1,103 @@
 {
-  "note": "Determinism corpus (spec 14 sec 2.7). M0 holds the hand-built fixtures; audio items are added from M1 on.",
-  "items": [
-    { "id": "beats_click_120", "kind": "fixture", "path": "fixtures/beats_click_120.json" },
-    { "id": "beats_ramp_90_150", "kind": "fixture", "path": "fixtures/beats_ramp_90_150.json" },
-    { "id": "structure_ABABCB", "kind": "fixture", "path": "fixtures/structure_ABABCB.json" },
-    { "id": "physics_default", "kind": "fixture", "path": "fixtures/physics_default.json" }
-  ]
+ "note": "Determinism corpus (spec 14 sec 2.7). Fixtures are hand-built; audio items run ingest and the beat tracker. Files under gen/ come from `python3 corpus/scripts/pulse.py corpus/gen --set determinism` (byte-identical on every platform, checked by sha256); files under audio/ are committed encodes of det_click_44k (one per codec, ING-01) and two more tracks.",
+ "items": [
+  {
+   "id": "beats_click_120",
+   "kind": "fixture",
+   "path": "fixtures/beats_click_120.json"
+  },
+  {
+   "id": "beats_ramp_90_150",
+   "kind": "fixture",
+   "path": "fixtures/beats_ramp_90_150.json"
+  },
+  {
+   "id": "structure_ABABCB",
+   "kind": "fixture",
+   "path": "fixtures/structure_ABABCB.json"
+  },
+  {
+   "id": "physics_default",
+   "kind": "fixture",
+   "path": "fixtures/physics_default.json"
+  },
+  {
+   "id": "det_click_44k.wav",
+   "kind": "audio",
+   "path": "gen/det_click_44k.wav",
+   "sha256": "f16d6ecb6f54e3041c11a0fd4890c4d3e2d81e441cfefdd7720429a09d8b3a33"
+  },
+  {
+   "id": "det_kit_48k.wav",
+   "kind": "audio",
+   "path": "gen/det_kit_48k.wav",
+   "sha256": "c89c3d5dfeeb8a2219407183bbba10c4437291ac9df3849335c6cebdc4cda365"
+  },
+  {
+   "id": "det_bass_22k.wav",
+   "kind": "audio",
+   "path": "gen/det_bass_22k.wav",
+   "sha256": "6a6aa792bf50d55634ac5162e53fa3f7d7a9bc6a223e7807b44dc43ee4baade3"
+  },
+  {
+   "id": "det_gap_32k.wav",
+   "kind": "audio",
+   "path": "gen/det_gap_32k.wav",
+   "sha256": "67511b554f927fcb152633dcd9191a7c9a65ff542a15ab30a5fd099860ff9ea2"
+  },
+  {
+   "id": "det_bass_22k_vbr.mp3",
+   "kind": "audio",
+   "path": "audio/det_bass_22k_vbr.mp3",
+   "sha256": "e901e4bff6c4b20431df83f056ad64d1867aafda3dccea042891cc9102f25c05"
+  },
+  {
+   "id": "det_click_44k.flac",
+   "kind": "audio",
+   "path": "audio/det_click_44k.flac",
+   "sha256": "f9d44a11bd1be5fed35eb53c35d02390676df3850567b72021985cc3d09e6421"
+  },
+  {
+   "id": "det_click_44k.mp3",
+   "kind": "audio",
+   "path": "audio/det_click_44k.mp3",
+   "sha256": "433bb6159d66b6fd5ec4f3f201903fd36fea0cfe9063f4791da99faabcb33053"
+  },
+  {
+   "id": "det_click_44k.ogg",
+   "kind": "audio",
+   "path": "audio/det_click_44k.ogg",
+   "sha256": "30d2363f9ba3b1d750afe1252fd8346d737ea2e62cbb994952215780fd512348"
+  },
+  {
+   "id": "det_click_44k.opus",
+   "kind": "audio",
+   "path": "audio/det_click_44k.opus",
+   "sha256": "aed53ff12b4bf795f690c2dc8ad519c9e56e6b6b49a42693a0e328a35bb3d901"
+  },
+  {
+   "id": "det_click_44k_aac.m4a",
+   "kind": "audio",
+   "path": "audio/det_click_44k_aac.m4a",
+   "sha256": "1370eb8fc8735eb409ba80831379b5d4b10e9ef547c902268dcdba8f859be6bf"
+  },
+  {
+   "id": "det_click_44k_alac.m4a",
+   "kind": "audio",
+   "path": "audio/det_click_44k_alac.m4a",
+   "sha256": "5f3d7fb4f0838fc5060c7a68e5c44997b7ec13cab825a906a11013f73c93193d"
+  },
+  {
+   "id": "det_gap_32k.flac",
+   "kind": "audio",
+   "path": "audio/det_gap_32k.flac",
+   "sha256": "4ce172e1d5c86ba572ca65cd7cb32334eaa0a0480c8d4f61199ffa6f09a6a7a6"
+  },
+  {
+   "id": "det_kit_48k.ogg",
+   "kind": "audio",
+   "path": "audio/det_kit_48k.ogg",
+   "sha256": "ef967462835faf74ca40523f7e3adf82676d5a55a8d43d8512e03296bcf5a9e9"
+  }
+ ]
 }
