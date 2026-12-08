@@ -1,5 +1,6 @@
 //! The musical plan (10 sec 3–4.4): when actions happen and what kind they are. It depends on
-//! the beats, the structure and the parameters, and draws randomness only from `gen/motif`.
+//! the beats, the structure, the parameters and the `Shape` that physics and tile rules give it
+//! (SPEC-NOTES 34b), and draws randomness only from `gen/motif`.
 
 use crate::config::{Difficulty, GridKind, TileRules};
 use mpe_core::time::sample_to_tick;
@@ -372,15 +373,47 @@ pub struct Plan {
     pub motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
 }
 
+/// Everything the plan takes from the physics profile and the tile rules: `Δmin` (10 sec 3.3)
+/// and the motif verb weights (10 sec 3.5). The plan sees physics and rules only through this,
+/// and `plan_key` carries whatever part of it they changed (SPEC-NOTES 34b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// `Δmin = max(ceil(R / ρ), min_flight + 2)` ticks.
+    pub min_spacing: i64,
+    /// Motif verb weights after the rules' and physics' prerequisites (`verb_weights`).
+    pub weights: [u32; 6],
+}
+
+impl Shape {
+    /// `min_flight` is the landing tick of the 1-tick-hold jump at Δy = 0.
+    pub fn new(diff: &Difficulty, rules: &TileRules, min_flight: i64, air_jumps: bool) -> Shape {
+        Shape {
+            min_spacing: rate_spacing(diff).max(min_flight.saturating_add(2)),
+            weights: verb_weights(diff, rules, air_jumps),
+        }
+    }
+
+    /// The shape when neither physics nor rules bind: `Δmin` from the action rate alone and every
+    /// verb the difficulty row allows. A function of the difficulty row only.
+    pub fn unbound(diff: &Difficulty) -> Shape {
+        let mut rules = TileRules::default_for("");
+        rules.allow_hazards = true;
+        Shape { min_spacing: rate_spacing(diff), weights: verb_weights(diff, &rules, true) }
+    }
+}
+
+/// `ceil(R / ρ)`: the rate term of `Δmin`.
+fn rate_spacing(diff: &Difficulty) -> i64 {
+    ceil_div(TICK_HZ * 1000, diff.rate_milli.max(1))
+}
+
 pub struct PlanInputs<'a> {
     pub song: &'a Song,
     pub structure: &'a Value,
     pub diff: Difficulty,
-    pub rules: &'a TileRules,
     pub plan_key: &'a str,
-    /// Landing tick of the 1-tick-hold jump at Δy = 0 (`min_flight`).
-    pub min_flight: i64,
-    pub air_jumps: bool,
+    /// The physics- and rules-dependent part of the plan; build it with `Shape::new`.
+    pub shape: Shape,
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
@@ -557,7 +590,7 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     let song = inp.song;
     let (sections, bars) = sections(song, inp.structure);
     let r = TICK_HZ;
-    let min_spacing = ceil_div(r * 1000, inp.diff.rate_milli.max(1)).max(inp.min_flight + 2);
+    let min_spacing = inp.shape.min_spacing;
     let (start_tick, end_tick) = span(song);
     let mut grid_ticks = Vec::new();
     let mut chosen: Vec<(Point, usize)> = Vec::new();
@@ -672,7 +705,7 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         acts.push((p, s));
     }
     // Motifs (10 sec 3.5).
-    let w = verb_weights(&inp.diff, inp.rules, inp.air_jumps);
+    let w = inp.shape.weights;
     let mut motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>> = BTreeMap::new();
     let mut per_section: Vec<BTreeMap<u32, (Verb, Class)>> = vec![BTreeMap::new(); sections.len()];
     let mut order: Vec<usize> = (0..sections.len()).collect();

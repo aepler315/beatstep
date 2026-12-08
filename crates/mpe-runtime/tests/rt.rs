@@ -449,3 +449,231 @@ fn rt_speed_assist_changes_the_rate_without_a_jump() {
     assert_eq!(tl.song_us(3_000_000), 1_750_000);
     assert_eq!(tl.ctx_at(1_750_000), Some(3_000_000));
 }
+
+/// Plays `events`, each delivered `delay_us(i)` late, for up to `frames` frames at 60 Hz or
+/// until the goal; a death fades 300 ms and counts in (13 sec 4). `each` sees every frame.
+fn drive(
+    f: &Fx,
+    events: &[[i64; 3]],
+    frames: i64,
+    delay_us: impl Fn(usize) -> i64,
+    mut each: impl FnMut(&Session, &Timeline, &Display),
+) -> Session {
+    let l = f.l();
+    let mut s = f.session();
+    let mut tl = Timeline::new(1000, 0);
+    start(&mut tl, &l);
+    let mut d = Display::new(60);
+    let mut feed = Feed::new(events, delay_us);
+    let mut respawn_at = None;
+    while !s.done() && d.frame < frames {
+        if respawn_at.is_some_and(|t| d.ctx() >= t) {
+            tl.start(d.ctx(), tick_us(s.tick()));
+            s.respawned();
+            respawn_at = None;
+        }
+        if respawn_at.is_none() && frame(&mut s, &mut tl, &d, &mut feed).died.is_some() {
+            tl.pause(d.ctx());
+            respawn_at = Some(d.ctx() + 300_000);
+        }
+        each(&s, &tl, &d);
+        d.next();
+    }
+    s
+}
+
+fn same_run(a: &Session, b: &Session, what: &str) {
+    assert_eq!(a.replay_json(), b.replay_json(), "{what}: replay");
+    assert_eq!(a.report(), b.report(), "{what}: score");
+    assert_same_trace(a.trace.as_ref().unwrap(), b.trace.as_ref().unwrap());
+    let (p, q) = (a.player(), b.player());
+    assert_eq!(
+        (p.body, p.tick, p.deaths, p.cleared, p.play_ticks),
+        (q.body, q.tick, q.deaths, q.cleared, q.play_ticks)
+    );
+    assert_eq!((a.rollbacks, a.resimulated_ticks, a.late_events), (b.rollbacks, b.resimulated_ticks, b.late_events));
+}
+
+/// The golden path up to a gap jump, then right held without jumping: it dies at the gap.
+fn dying_events(f: &Fx) -> Vec<[i64; 3]> {
+    let l = f.l();
+    let song = f.song();
+    let golden = l.golden_events(&song);
+    let gt = l.golden_trace(&f.p);
+    (0..l.actions.len())
+        .filter(|&i| f.level["actions"][i]["verb"] == "gap")
+        .map(|i| {
+            let t = l.actions[i].tick;
+            golden.iter().copied().filter(|e| e[0] < t).chain([[t, 0, RIGHT]]).collect::<Vec<_>>()
+        })
+        .find(|ev| play(&l, &f.p, &song, ev, Some(24_000), Assists::default(), &gt, false).deaths > 0)
+        .expect("skipping a gap jump kills")
+}
+
+/// 12 sec 5, 13 sec 3: drawing the state at heard + visual offset changes nothing of the run.
+#[test]
+fn rt_visual_offset_state_is_visual_only() {
+    let f = fx(3);
+    let l = f.l();
+    let song = f.song();
+    let golden = l.golden_events(&song);
+    // A run that clears with late inputs (rollbacks), and one that keeps dying at a gap.
+    let dying = dying_events(&f);
+    let mixed = |i: usize| 10_000 + (i as i64 * 37_013) % 190_001;
+    for (name, events) in [("clears", &golden), ("dies", &dying)] {
+        let plain = drive(&f, events, 60 * 240, mixed, |_, _, _| {});
+        assert!(plain.done() || plain.player().deaths >= 1, "{name}");
+        for off in [-1_000_000, -250_000, -100_000, -20_000, 0, 20_000, 100_000, 250_000, 1_000_000] {
+            let mut drawn = 0i64;
+            let sampled = drive(&f, events, 60 * 240, mixed, |s, tl, d| {
+                let v = s.visual_state(tick_of((tl.heard_us(d.ctx()) + off).max(0)));
+                if s.waiting_for_respawn() || off == 0 {
+                    assert_eq!(v.body, s.player().body, "{name} {off}: the state itself");
+                }
+                assert!((v.tick - s.tick()).abs() <= 60, "{name} {off}: {} vs {}", v.tick, s.tick());
+                drawn ^= v.body.x ^ v.tick;
+            });
+            assert_ne!(drawn, 0);
+            same_run(&sampled, &plain, &format!("{name}, offset {off} µs"));
+        }
+    }
+}
+
+/// A negative offset reads the kept snapshots: the authoritative state at that tick within the
+/// 60 kept ticks, the oldest kept one beyond them, the current state when none is kept.
+#[test]
+fn rt_visual_state_behind_is_the_snapshot() {
+    let f = fx(3);
+    let l = f.l();
+    let golden = l.golden_events(&f.song());
+    let fresh = f.session();
+    assert_eq!(fresh.visual_state(l.start_tick - 100).body, fresh.player().body, "nothing kept yet");
+    let mut checked = 0;
+    let s = drive(
+        &f,
+        &golden,
+        60 * 600,
+        |i| (i as i64 * 7_919) % 120_000,
+        |s, _, _| {
+            let tr = s.trace.as_ref().unwrap();
+            let now = s.tick();
+            for k in [1, 12, 59, 60] {
+                let t = now - k;
+                if t <= l.start_tick {
+                    continue;
+                }
+                // The trace holds the state after each step: entry `t − start − 1` is tick `t`.
+                let e = tr[(t - l.start_tick - 1) as usize];
+                assert_eq!(e[0], t);
+                let v = s.visual_state(t);
+                assert_eq!(v.tick, t);
+                let b = v.body;
+                assert_eq!([b.x, b.y, b.vx as i64, b.vy as i64, b.grounded as i64, b.dead as i64], e[1..], "tick {t}");
+                checked += 1;
+            }
+            if now - 60 > l.start_tick {
+                for far in [now - 61, now - 10_000, i64::MIN / 2] {
+                    assert_eq!(s.visual_state(far).tick, now - 60, "clamped to the oldest kept tick");
+                }
+            }
+        },
+    );
+    assert!(s.done() && checked > 1000);
+}
+
+/// A positive offset predicts on a copy: with the buttons held now and the events already
+/// queued, exactly the state the simulation then reaches; at most 60 ticks ahead; stopped
+/// before a death; the session itself untouched.
+#[test]
+fn rt_visual_state_ahead_is_a_prediction() {
+    let f = fx(3);
+    let l = f.l();
+    let golden = l.golden_events(&f.song());
+    for (name, events) in [
+        ("golden, queued", golden.clone()),
+        ("right held", vec![[l.start_tick, 0, RIGHT]]),
+        ("dying, queued", dying_events(&f)),
+    ] {
+        let mut s = f.session();
+        for e in &events {
+            s.input_at(*e);
+        }
+        let mut preds = Vec::new();
+        let mut t = l.start_tick;
+        while !s.done() && !s.waiting_for_respawn() && t < l.start_tick + 240 * 240 {
+            let (tick, replay) = (s.tick(), s.replay_json());
+            for k in [1, 12, 47, 60, 61, 5_000] {
+                // Where the prediction should get to: the target, at most 60 ticks ahead.
+                preds.push(((t + k).min(t + 60), s.visual_state(t + k)));
+            }
+            assert_eq!((s.tick(), s.replay_json()), (tick, replay), "{name}: untouched");
+            t += 37;
+            s.catch_up(t);
+        }
+        let tr = s.trace.as_ref().unwrap();
+        let last = tr.last().unwrap()[0];
+        let mut stopped = 0;
+        for (reach, v) in preds {
+            assert!(v.tick <= reach, "{name}: {} past {reach}", v.tick);
+            if v.tick > last {
+                continue;
+            }
+            let at = (v.tick - l.start_tick - 1) as usize;
+            let e = tr[at];
+            assert_eq!(e[0], v.tick);
+            let b = v.body;
+            assert_eq!([b.x, b.y, b.vx as i64, b.vy as i64, b.grounded as i64, b.dead as i64], e[1..], "{name}");
+            if v.tick < reach && !(s.done() && v.tick == last) {
+                // Short of its target and not at the goal: the next tick dies.
+                assert_eq!(tr[at + 1][6], 1, "{name}: stopped before a death at {}", tr[at + 1][0]);
+                stopped += 1;
+            }
+        }
+        if name == "dying, queued" {
+            assert!(stopped > 0, "the prediction stops before the death");
+        }
+    }
+}
+
+/// 13 sec 5: a player who waits at the spawn until the audio has ended plays the whole level
+/// while the last phrase loops. Presses are judged against the looped beats, the replay carries
+/// the loop, and the checker rebuilds the same score; without the loop field it scores as before.
+#[test]
+fn rt07_presses_during_the_loop_are_judged_and_replayed() {
+    let f = fx(3);
+    let l = f.l();
+    let song = f.song();
+    // The fixture's audio ends at 96.5 s; the shell loops from the phrase at 88 s.
+    let lp = LoopMap::new(88_000_000, 96_500_000).unwrap();
+    // Wait 96.5 s (a whole number of beats), then play the golden path: every press is heard
+    // during the loop, and on the 120 BPM grid the loop repeats.
+    let wait = tick_of(lp.end_us);
+    let events: Vec<[i64; 3]> = l.golden_events(&song).iter().map(|e| [e[0] + wait, e[1], e[2]]).collect();
+    let mut s = f.session();
+    s.set_loop(Some(lp));
+    for e in &events {
+        s.input_at(*e);
+    }
+    s.catch_up(events.last().unwrap()[0] + 60 * 240);
+    assert!(s.done() && s.player().deaths == 0);
+    let rep = s.report();
+    let v = s.replay_json();
+    assert_eq!(v["loop"], serde_json::json!({"loop_start_us": 88_000_000, "end_us": 96_500_000}));
+    let back = mpe_score::Replay::from_json(&v).unwrap();
+    assert_eq!(back.looped, Some(lp));
+    assert_eq!(mpe_score::score_replay(&f.level, &f.beats, &f.p, &back).unwrap(), rep, "the checker agrees");
+    let c = |r: &Value, g: &str| r["counts"][g].as_i64().unwrap();
+    assert!(c(&rep, "perfect") > 0, "{}", rep["counts"]);
+    assert!(c(&rep, "perfect") > 4 * (c(&rep, "off") + c(&rep, "good") + c(&rep, "great")), "{}", rep["counts"]);
+    // Without the field, the replay scores as it always did: against the song's own beats only,
+    // so every press after the audio's end is off.
+    let mut old = v.clone();
+    old.as_object_mut().unwrap().remove("loop");
+    let old = mpe_score::Replay::from_json(&old).unwrap();
+    let before = mpe_score::score_replay(&f.level, &f.beats, &f.p, &old).unwrap();
+    let golden = l.golden_trace(&f.p);
+    let run = play(&l, &f.p, &song, &events, old.play_ticks, Assists::default(), &golden, false);
+    assert_eq!(before, score(&l, &song, &run, Assists::default()));
+    assert_eq!(c(&before, "perfect") + c(&before, "great") + c(&before, "good"), 0, "{}", before["counts"]);
+    assert_eq!(c(&before, "off"), c(&rep, "perfect") + c(&rep, "great") + c(&rep, "good") + c(&rep, "off"));
+}

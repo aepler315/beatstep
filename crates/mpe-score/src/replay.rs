@@ -1,5 +1,6 @@
 //! Replays (12 sec 7): `mpe.replay/1` JSON and a compact binary form of the events.
 
+use crate::loopmap::LoopMap;
 use crate::play::Assists;
 use serde_json::{json, Value};
 
@@ -15,7 +16,13 @@ pub struct Replay {
     /// Ticks played in total (extra field): where the recording stopped.
     pub play_ticks: Option<u64>,
     pub assists: Assists,
+    /// The end-of-song loop the audio played (extra field `loop`), so the checker judges
+    /// presses during it as they were heard. None: no loop, judged as before.
+    pub looped: Option<LoopMap>,
 }
+
+/// The longest song time a replay's loop may name: a day.
+const MAX_LOOP_US: i64 = 86_400_000_000;
 
 pub fn default_calibration() -> Value {
     json!({"schema": "mpe.calibration/1", "audio_offset_us": 0, "visual_offset_us": 0, "input_offset_us": 0, "method": "default"})
@@ -31,6 +38,7 @@ impl Replay {
             events,
             play_ticks: None,
             assists: Assists::default(),
+            looped: None,
         }
     }
 
@@ -53,6 +61,9 @@ impl Replay {
                 "beat_cue": a.beat_cue, "auto_jump": a.auto_jump, "wide_windows": a.wide_windows,
             });
         }
+        if let Some(lp) = self.looped {
+            v["loop"] = json!({"loop_start_us": lp.loop_start_us, "end_us": lp.end_us});
+        }
         v
     }
 
@@ -69,6 +80,18 @@ impl Replay {
             }
             events.push(ev);
         }
+        let looped = match v.get("loop") {
+            None | Some(Value::Null) => None,
+            Some(l) => {
+                let (s, e) = (l["loop_start_us"].as_i64(), l["end_us"].as_i64());
+                match (s, e) {
+                    (Some(s), Some(e)) if 0 <= s && s < e && e <= MAX_LOOP_US => {
+                        Some(LoopMap::new(s, e).ok_or("replay: loop shorter than 200 ms")?)
+                    }
+                    _ => return Err("replay: loop".into()),
+                }
+            }
+        };
         let a = &v["assists"];
         Ok(Replay {
             level_key: v["level_key"].as_str().ok_or("replay: level_key")?.to_string(),
@@ -83,6 +106,7 @@ impl Replay {
                 auto_jump: a["auto_jump"].as_bool().unwrap_or(false),
                 wide_windows: a["wide_windows"].as_bool().unwrap_or(false),
             },
+            looped,
         })
     }
 }
