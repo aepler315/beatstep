@@ -858,3 +858,27 @@ fn gen_refuses_physics_past_the_hold_limit() {
     assert!(mpe_physics::full_hold_ticks(&p) <= mpe_gen::MAX_FULL_HOLD_TICKS);
     assert!(try_gen(&b, &s, &p).value.is_some());
 }
+
+/// An imported structure whose first two bars start on the same beat resolves a phrase with
+/// no beats. With every free-play point in that phrase, splitting an overfull group took
+/// `pb - 1` of 0 and panicked; empty phrases are now dropped.
+#[test]
+fn empty_imported_phrase_is_dropped() {
+    let b = synth_beats(120, 64, 1, &[]);
+    let s = serde_json::json!({
+        "schema": "mpe.structure/1",
+        "bars": [{"start_beat": 0, "meter": 4}, {"start_beat": 0, "meter": 4}, {"start_beat": 4, "meter": 4}],
+        "phrases": [{"start_bar": 0, "bars": 1}, {"start_bar": 1, "bars": 2}],
+        "sections": [{"label": "A", "label_index": 0, "repeat_index": 0, "intensity": 500,
+                      "start_phrase": 0, "phrases": 2, "free_play": true}],
+    });
+    let song = mpe_gen::plan::Song::from_beats(&b);
+    let (secs, _) = mpe_gen::plan::sections(&song, &s);
+    assert!(secs.iter().all(|x| x.phrases.iter().all(|&(a, b)| b > a)), "{secs:?}");
+    for d in 1..=5u8 {
+        for salt in 0..4u32 {
+            let o = gen_with(&b, &s, &physics(), &TileRules::default_for(&physics().id()), &GenParams::with(d, salt));
+            assert!(o.level["actions"].is_array(), "d{d} salt {salt}");
+        }
+    }
+}
