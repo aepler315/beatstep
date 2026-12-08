@@ -195,6 +195,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpe-align"
+version = "0.1.0"
+dependencies = [
+ "mpe-beat",
+ "mpe-core",
+ "mpe-fingerprint",
+ "mpe-ingest",
+ "mpe-songgen",
+ "mpe-structure",
+ "serde_json",
+]
+
+[[package]]
 name = "mpe-beat"
 version = "1.0.0"
 dependencies = [
@@ -208,6 +221,7 @@ name = "mpe-cli"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "mpe-align",
  "mpe-beat",
  "mpe-core",
  "mpe-fingerprint",

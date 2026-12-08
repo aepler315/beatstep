@@ -20,5 +20,6 @@ mpe-beat.workspace = true
 mpe-structure.workspace = true
 mpe-fingerprint.workspace = true
 mpe-share.workspace = true
+mpe-align.workspace = true
 serde_json.workspace = true
 crc32fast = "1"

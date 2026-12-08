@@ -70,6 +70,10 @@ fn main() -> ExitCode {
             (Some(a), Some(f)) => cmd_match(a, f),
             _ => Err("match needs an audio file and a fingerprint file".into()),
         },
+        Some("align") => match (args.get(1), args.get(2)) {
+            (Some(a), Some(b)) => cmd_align(a, b, args.get(3).map(|s| s.as_str())),
+            _ => Err("align needs two audio files (and optionally recording or version)".into()),
+        },
         Some("share-import") => match (args.get(1), args.get(2)) {
             (Some(s), Some(a)) => cmd_share_import(s, a),
             _ => Err("share-import needs a share file and an audio file".into()),
@@ -300,6 +304,59 @@ fn cmd_match(audio: &str, fp: &str) -> Result<(), String> {
         eprintln!("{} {}", d.code, d.message);
     }
     println!("{}", serde_json::to_string_pretty(&m.value.unwrap_or_default().to_json()).unwrap());
+    Ok(())
+}
+
+/// Beats and structure artifacts for canonical audio.
+fn analysis(path: &str, pcm: &[f32]) -> Result<(Value, Value, mpe_beat::frontend::Features), String> {
+    let a = mpe_ingest::CanonicalAudio { pcm: pcm.to_vec(), file_sha256: mpe_core::sha256_hex(path.as_bytes()) };
+    let b = mpe_beat::analyze_beats(&a, &mpe_beat::BeatParams::default());
+    let b = b.value.ok_or_else(|| format!("{path}: no beats: {}", serde_json::to_string(&b.diags).unwrap()))?.artifact;
+    let f = mpe_beat::frontend::analyze(pcm);
+    let s = mpe_structure::analyze_with_features(&f, pcm, &b, &[]);
+    let s = s.value.ok_or_else(|| format!("{path}: no structure: {}", serde_json::to_string(&s.diags).unwrap()))?;
+    Ok((b, s, f))
+}
+
+fn ints(v: &Value) -> Vec<i64> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default()
+}
+
+/// `align A B [recording|version]`: the alignment artifact (08) from A to B. Without a kind,
+/// a fingerprint match picks `recording` and anything else `version`.
+fn cmd_align(pa: &str, pb: &str, kind: Option<&str>) -> Result<(), String> {
+    let (xa, xb) = (canonical(pa)?, canonical(pb)?);
+    let (ba, sa, fa) = analysis(pa, &xa)?;
+    let rec = match kind {
+        Some("recording") => true,
+        Some("version") => false,
+        Some(k) => return Err(format!("unknown alignment kind {k}: use recording or version")),
+        None => {
+            let print = mpe_fingerprint::Print {
+                records: mpe_fingerprint::records(&xa).0,
+                frames: mpe_fingerprint::records(&xa).1,
+                ..Default::default()
+            };
+            let m = mpe_fingerprint::match_one(&mpe_fingerprint::Query::new(&xb, None), &print);
+            m.value.is_some_and(|m| m.matched)
+        }
+    };
+    let (bb, sb, fb) = analysis(pb, &xb)?;
+    let out = if rec {
+        mpe_align::align_recording(&xa, &ints(&ba["beats"]), &xb)
+    } else {
+        let side_a = mpe_align::Side::from_artifacts(&ba, &sa)?;
+        let side_b = mpe_align::Side::from_artifacts(&bb, &sb)?;
+        let va = mpe_fingerprint::version::features(&fa, &xa, &ints(&ba["beats"]), &ints(&ba["downbeats"]));
+        let vb = mpe_fingerprint::version::features(&fb, &xb, &ints(&bb["beats"]), &ints(&bb["downbeats"]));
+        mpe_align::align_version(&side_a, &va, &side_b, &vb)
+    };
+    for d in &out.diags {
+        eprintln!("{} {}", d.code, d.message);
+    }
+    let al = out.value.ok_or("no alignment")?;
+    let art = al.to_artifact(ba["id"].as_str().unwrap_or(""), bb["id"].as_str().unwrap_or(""), &out.diags);
+    println!("{}", serde_json::to_string_pretty(&art).unwrap());
     Ok(())
 }
 
