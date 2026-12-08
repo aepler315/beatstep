@@ -26,6 +26,11 @@ pub const RATIO_PREFER: f64 = 0.02;
 /// `ALN_WEAK` below these (permille, sec 4.6).
 pub const WEAK_SCORE: u16 = 500;
 pub const WEAK_COVERAGE: u16 = 500;
+/// The most cells, `(A units + 1) × (B units + 1)`, one alignment may use. Each costs about
+/// 29 bytes (the match cost, five running costs and five tracebacks), so the cap holds a run
+/// to about 116 MB: 1:1 fits two recordings of about 45 minutes each at 120 BPM in 4/4, and
+/// 2:1, which doubles B's units, half that (SPEC-NOTES 92a).
+pub const MAX_ALIGN_CELLS: usize = 4_000_000;
 
 /// One side of a version alignment: its beats (canonical samples), bars as `(first_beat,
 /// beats)`, and per bar whether it starts or ends a phrase and its section label.
@@ -398,9 +403,24 @@ fn beat_pairs(fa: &VersionFeatures, a: &Unit, fb: &VersionFeatures, b: &Unit, sh
 }
 
 /// Aligns version B to A (sec 4). `fa` and `fb` are the per-beat features over each side's
-/// beats. Never blocks: a weak alignment is still returned, with `ALN_WEAK`.
+/// beats. A weak alignment is still returned, with `ALN_WEAK`; only a pair too long for
+/// `MAX_ALIGN_CELLS` at 1:1 is refused, with `ALN_TOO_LONG`.
 pub fn align_version(a: &Side, fa: &VersionFeatures, b: &Side, fb: &VersionFeatures) -> Outcome<Alignment> {
+    align_version_within(a, fa, b, fb, MAX_ALIGN_CELLS)
+}
+
+/// `align_version` with a cell budget of `max_cells` in place of `MAX_ALIGN_CELLS`.
+pub fn align_version_within(
+    a: &Side,
+    fa: &VersionFeatures,
+    b: &Side,
+    fb: &VersionFeatures,
+    max_cells: usize,
+) -> Outcome<Alignment> {
     let mut diags: Diagnostics = Vec::new();
+    // Checked before any matrix is built: two 3-hour recordings would need gigabytes
+    // (SPEC-NOTES 92a). Overflowing counts are over the budget too.
+    let cells = |n: usize, m: usize| (n + 1).saturating_mul(m + 1);
     // every transposition, the global-chroma estimate first, so ties keep it (SPEC-NOTES: the
     // global estimate alone misses a third of live takes)
     let k0 = oti(fa, fb);
@@ -408,12 +428,30 @@ pub fn align_version(a: &Side, fa: &VersionFeatures, b: &Side, fb: &VersionFeatu
     let ua = units_one(a);
     let fa_u: Vec<Feat> = ua.iter().map(|u| feat(fa, u, 0)).collect();
     let mut runs: Vec<(Ratio, Vec<Unit>, Path, i32)> = Vec::new();
-    let candidates: Vec<(Ratio, Vec<Unit>)> = vec![
-        (Ratio::One, units_one(b)),
-        (Ratio::Half, units_merged(b, 0)),
-        (Ratio::Half, units_merged(b, 1)),
-        (Ratio::Double, units_split(b)),
-    ];
+    let ub1 = units_one(b);
+    if cells(ua.len(), ub1.len()) > max_cells {
+        return Outcome::fail(vec![Diag::error(
+            "ALN_TOO_LONG",
+            format!(
+                "These recordings are too long to line up ({} and {} bars; the limit is {} bar pairs).",
+                ua.len(),
+                ub1.len(),
+                max_cells
+            ),
+        )]);
+    }
+    let mut candidates: Vec<(Ratio, Vec<Unit>)> =
+        vec![(Ratio::One, ub1), (Ratio::Half, units_merged(b, 0)), (Ratio::Half, units_merged(b, 1))];
+    // B split in half doubles its units: tried only when that still fits.
+    let split = units_split(b);
+    if cells(ua.len(), split.len()) <= max_cells {
+        candidates.push((Ratio::Double, split));
+    } else {
+        diags.push(Diag::info(
+            "ALN_RATIO_SKIPPED",
+            "These recordings are too long to also try the second at half the first's beat rate, so that ratio was not compared.",
+        ));
+    }
     for (r, ub) in candidates {
         for &k in &shifts {
             let fb_u: Vec<Feat> = ub.iter().map(|u| feat(fb, u, k)).collect();
