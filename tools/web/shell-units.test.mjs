@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { beatAt } from '../../web/src/frame.js';
+import { StoredNumber, beatAt } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -294,6 +294,31 @@ await check('the beat cue follows the looped audio past the song end', () => {
   // song time itself would put the flash between them
   assert.equal(beatAt(beats, 4_250_000), 8.5);
   assert.equal(beatAt(beats, 2_250_000), 4.5);
+});
+
+await check('the audio offset works when the browser refuses storage', () => {
+  const refuse = () => {
+    throw new Error('SecurityError');
+  };
+  let told = 0;
+  const n = new StoredNumber('k', refuse, () => told++);
+  assert.equal(n.value, 0);
+  n.value = 42_000;
+  n.value = 43_000;
+  assert.equal(n.value, 43_000);
+  assert.equal(told, 1, 'told once');
+  // a store that reads but refuses writes (a full quota) keeps the new value in memory
+  const ro = { getItem: () => '7', setItem: refuse };
+  const m = new StoredNumber('k', () => ro, () => told++);
+  assert.equal(m.value, 7);
+  m.value = 9;
+  assert.equal(m.value, 9);
+  assert.equal(told, 2);
+  // a working store keeps it
+  const map = new Map();
+  const ok = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, v) };
+  new StoredNumber('k', () => ok).value = 5;
+  assert.equal(new StoredNumber('k', () => ok).value, 5);
 });
 
 console.log(`shell units: ${checks} checks passed`);

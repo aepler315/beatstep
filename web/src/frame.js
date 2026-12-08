@@ -57,3 +57,46 @@ export function beatAt(beats, songUs) {
   const next = b[lo + 1] ?? b[lo] + (b[lo] - (b[lo - 1] ?? b[lo] - SR / 2));
   return lo + (s - b[lo]) / Math.max(1, next - b[lo]);
 }
+
+/**
+ * A number kept in web storage when the browser allows it and in memory either way. Reading or
+ * writing storage can throw (storage disabled by policy, a full quota); then the value lives on
+ * in memory for this visit and `onFail` is told once (SPEC-NOTES 57i).
+ */
+export class StoredNumber {
+  /**
+   * @param {string} key
+   * @param {() => Storage} storage returns the store; touching `localStorage` itself can throw
+   * @param {(err: unknown) => void} onFail
+   */
+  constructor(key, storage, onFail = () => {}) {
+    this.key = key;
+    this.storage = storage;
+    this.onFail = onFail;
+    this.failed = false;
+    this.mem = 0;
+    try {
+      this.mem = Number(storage().getItem(key) || 0) || 0;
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+
+  fail(err) {
+    if (!this.failed) this.onFail(err);
+    this.failed = true;
+  }
+
+  get value() {
+    return this.mem;
+  }
+
+  set value(v) {
+    this.mem = v;
+    try {
+      this.storage().setItem(this.key, String(v));
+    } catch (err) {
+      this.fail(err);
+    }
+  }
+}

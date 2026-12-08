@@ -316,6 +316,13 @@ fn sco06c_oversized_imported_levels_are_refused() {
     let mut level = f.level.clone();
     level["actions"][0]["section"] = (-1i64).into();
     assert!(Level::from_json(&level).err().unwrap().contains("out of range"));
+    // a subdivision is a loop count in the grid search: 10^9 would hang scoring
+    let i = f.level["actions"].as_array().unwrap().iter().position(|a| a.get("subdivision").is_some()).unwrap();
+    for bad in [serde_json::json!(1_000_000_000), serde_json::json!(0), serde_json::json!(5), serde_json::json!("2")] {
+        let mut level = f.level.clone();
+        level["actions"][i]["subdivision"] = bad.clone();
+        assert!(Level::from_json(&level).err().unwrap().contains("subdivision"), "{bad}");
+    }
     assert!(Level::from_json(&f.level).is_ok());
 }
 
