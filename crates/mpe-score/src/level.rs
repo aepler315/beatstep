@@ -2,7 +2,7 @@
 //! golden path re-simulated from the level's own actions.
 
 use crate::loopmap::LoopMap;
-use mpe_core::grid::{decode_rle, Grid};
+use mpe_core::grid::{decode_rle, Grid, MAX_LEVEL_CELLS};
 use mpe_core::time::{sample_to_tick, sample_to_us};
 use mpe_gen::config::GridKind;
 use mpe_gen::plan::Song;
@@ -52,16 +52,26 @@ fn int(v: &Value, k: &str) -> Result<i64, String> {
 impl Level {
     pub fn from_json(v: &Value) -> Result<Level, String> {
         let g = &v["grid"];
-        let grid = decode_rle(
-            g["width"].as_u64().ok_or("level: grid.width")? as u32,
-            g["height"].as_u64().ok_or("level: grid.height")? as u32,
-            g["origin_ty"].as_i64().ok_or("level: grid.origin_ty")? as i32,
-            g["rle"].as_str().ok_or("level: grid.rle")?,
-        )
-        .map_err(|d| d.message)?;
+        let w = g["width"].as_u64().ok_or("level: grid.width")?;
+        let h = g["height"].as_u64().ok_or("level: grid.height")?;
+        let o = g["origin_ty"].as_i64().ok_or("level: grid.origin_ty")?;
+        // Checked before narrowing, and against the level cell budget before decoding: a small
+        // RLE can describe billions of empty cells (SPEC-NOTES 34h, 57g).
+        let (Ok(w), Ok(h), Ok(o)) = (u32::try_from(w), u32::try_from(h), i32::try_from(o)) else {
+            return Err("level: grid width, height or origin_ty is out of range".into());
+        };
+        let cells = u64::from(w) * u64::from(h);
+        if cells > MAX_LEVEL_CELLS {
+            return Err(format!("level: grid has {cells} cells (limit {MAX_LEVEL_CELLS})"));
+        }
+        let grid = decode_rle(w, h, o, g["rle"].as_str().ok_or("level: grid.rle")?).map_err(|d| d.message)?;
         let empty = Vec::new();
         let zones = v["zones"].as_array().unwrap_or(&empty);
+        // Every section has a zone, so a section index past the zone count names none.
         let n_sec = zones.iter().filter_map(|z| z["section"].as_u64()).max().map(|m| m as usize + 1).unwrap_or(0);
+        if n_sec > zones.len() {
+            return Err(format!("level: zone section {} is past the number of zones", n_sec - 1));
+        }
         // A section is free play only when every zone of it is: a judged section with a free
         // region inside gets a free zone of its own (SPEC-NOTES 34c), whose actions carry no
         // `subdivision` and so go unjudged below, while the rest of the section stays judged.

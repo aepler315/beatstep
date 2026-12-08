@@ -16,6 +16,11 @@ function fifoWorker() {
   };
   return {
     ask: (m) => new Promise((resolve) => queue.push(() => resolve(handle(m)))),
+    /** Answers the oldest request only. */
+    async step() {
+      if (queue.length) queue.shift()();
+      await new Promise((r) => setImmediate(r));
+    },
     /** Answers everything asked so far and what is asked while answering. */
     async run() {
       while (queue.length) {
@@ -31,12 +36,20 @@ function shell() {
   const w = fifoWorker();
   const epochs = new Epochs();
   // `shared`: a share that did not match the song, offered to play anyway
-  const s = { song: null, level: null, shared: null, difficulty: 3, run: w.run };
+  const s = { song: null, level: null, shared: null, difficulty: 3, tileset: 'default', levelTileset: null, run: w.run, step: w.step };
   const generate = async () => {
     const current = epochs.generation();
+    const tileset = s.tileset;
     const r = await w.ask({ type: 'generate', beats: s.song.beats, difficulty: s.difficulty });
     if (!current()) return;
     s.level = r.level;
+    s.levelTileset = tileset;
+  };
+  s.useTileset = (t) => {
+    epochs.tilesetChanged();
+    s.level = null;
+    s.tileset = t;
+    return generate();
   };
   const useShared = (out) => {
     epochs.analysisChanged();
@@ -46,11 +59,16 @@ function shell() {
   s.pickSong = async (name) => {
     s.shared = null;
     epochs.songPicked();
+    s.analyzing = true;
     const r = await w.ask({ type: 'analyze', name });
     epochs.analysisChanged();
+    s.analyzing = false;
     s.song = { name, beats: r.beats };
     await generate();
   };
+  // main.js: Share is offered for a level of the song's own analysis, never while a new song
+  // is being analysed (the worker already holds it)
+  s.shareable = () => !!s.level && !s.analyzing && !s.level.startsWith('shared level');
   s.setDifficulty = (d) => {
     s.difficulty = d;
     return generate();
@@ -166,6 +184,39 @@ await check('the newest share wins', async () => {
   await s.run();
   assert.equal(s.level, 'shared level W');
   consistent(s);
+});
+
+await check('a level for the previous song does not come back while the next is analysed', async () => {
+  const s = shell();
+  s.pickSong('a.wav');
+  await s.run();
+  // a.wav's level for d4 is still out when b.wav is picked; the worker answers it first
+  s.setDifficulty(4);
+  s.pickSong('b.wav');
+  await s.step(); // a.wav's d4 level comes back while b.wav is analysed
+  assert.equal(s.level, 'level(a.wav beats, d3)', 'dropped: the worker already holds b.wav');
+  assert.ok(!s.shareable());
+  await s.run();
+  assert.equal(s.level, 'level(b.wav beats, d4)');
+  assert.ok(s.shareable());
+  consistent(s);
+});
+
+await check('a level built for the previous tileset never lands after a tileset change', async () => {
+  const s = shell();
+  s.pickSong('a.wav');
+  await s.run();
+  s.setDifficulty(4); // built with the default tileset's physics
+  s.useTileset('B');
+  await s.run();
+  assert.equal(s.level, 'level(a.wav beats, d4)');
+  assert.equal(s.levelTileset, 'B');
+  // a tileset change drops the level at once; a level for it arrives with the next answer
+  s.setDifficulty(2);
+  s.useTileset('C');
+  assert.equal(s.level, null);
+  await s.run();
+  assert.equal(s.levelTileset, 'C');
 });
 
 console.log(`${checks} checks passed`);
