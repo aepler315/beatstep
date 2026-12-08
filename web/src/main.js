@@ -25,6 +25,8 @@ const state = {
 
 // Bumped whenever the song's beats are replaced: a level built from older beats is dropped.
 let songRev = 0;
+// Bumped by every generation request and tileset change: only the newest level is installed.
+let genRev = 0;
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let nextId = 1;
@@ -64,10 +66,15 @@ async function boot() {
   await init();
   $('version').textContent = core_version();
   try {
+    // Installed only once the package opens: rejected bytes sent to generation would refuse
+    // every level instead of falling back to the default physics (SPEC-NOTES 57f).
     const r = await fetch('assets/default.mptiles');
-    state.tileset = new Uint8Array(await r.arrayBuffer());
-    state.defaultTileset = state.tileset;
-    state.view = new TilesetView(state.tileset);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    const view = new TilesetView(bytes);
+    state.tileset = bytes;
+    state.defaultTileset = bytes;
+    state.view = view;
   } catch (err) {
     status(`The default tileset did not load (${err}); drawing plain shapes.`);
   }
@@ -103,10 +110,13 @@ async function generate() {
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
   const rev = songRev;
+  const gen = ++genRev;
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
   // built from beats that are no longer the song's (a new song was analysed while it was out):
   // its terrain would not match the beats and audio played
   if (rev !== songRev) return;
+  // a later request (another difficulty or tileset) supersedes this one
+  if (gen !== genRev) return;
   const out = JSON.parse(r.out);
   if (!out.level) {
     status(`No level: ${JSON.stringify(out.diagnostics)}`);
@@ -300,6 +310,11 @@ async function useTileset(r) {
     return;
   }
   endSession();
+  // The old level belongs to the old renderer and physics: nothing to play until the new
+  // tileset's level arrives, and a level still being built for the old one is dropped.
+  $('play').disabled = true;
+  state.level = null;
+  genRev += 1;
   if (state.view) state.view.free();
   state.tileset = r.bytes;
   state.view = new TilesetView(r.bytes);

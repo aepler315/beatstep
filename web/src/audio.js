@@ -23,6 +23,8 @@ export class Player {
     this.loop = null;
     this.anchor = null; // { frame, ctxTime, ratePermille }
     this.planned = 0; // song frame scheduled up to
+    /** The latest loop seam's fade-in: its gain node and the context time it ends. */
+    this.seamFade = null;
   }
 
   setLoop(startUs, endUs) {
@@ -78,6 +80,11 @@ export class Player {
         g.connect(this.gain);
         out = g;
         this.fadeTail(when, fade);
+        this.seamFade = { gain: g, end: when + fade };
+      } else if (this.seamFade && when < this.seamFade.end) {
+        // A batch ended inside the fade: the rest of the head keeps the same envelope instead
+        // of jumping to full volume (13 sec 5, SPEC-NOTES 57f).
+        out = this.seamFade.gain;
       }
       src.connect(out);
       src.start(Math.max(when, this.ctx.currentTime), (s.audioFrame - k.from) / r, s.frames / r);
@@ -118,6 +125,7 @@ export class Player {
     }
     this.sources = [];
     this.anchor = null;
+    this.seamFade = null;
   }
 
   /** Fade out over `seconds` (death, 13 sec 4), then stop. */
