@@ -1003,6 +1003,69 @@ fn filled_roles_do_not_replace_the_packages_own_autotile_groups() {
 }
 
 #[test]
+fn a_huge_imported_grid_is_refused_before_decoding() {
+    // 1 000 000 × 2 000 empty cells: a valid RLE of about 10 KB that would take about 18 GB to
+    // skin
+    fn leb(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+    }
+    let (w, h) = (1_000_000u64, 2_000u64);
+    let mut raw = Vec::new();
+    for _ in 0..h {
+        leb(0, &mut raw);
+        leb(w, &mut raw);
+    }
+    fn b64(raw: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for c in raw.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for (i, sh) in [18, 12, 6, 0].into_iter().enumerate() {
+                out.push(if i <= c.len() { A[(n >> sh & 63) as usize] as char } else { '=' });
+            }
+        }
+        out
+    }
+    let rle = b64(&raw);
+    assert!(rle.len() < 16_000);
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": w, "height": h, "origin_ty": 0, "rle": rle},
+        "zones": [],
+    });
+    let ts = load(&package(&minimal(), &[])).value.unwrap();
+    let t0 = std::time::Instant::now();
+    let r = skin(&lv, &ts);
+    assert!(r.value.is_none() && r.diags.iter().any(|d| d.code == "SKIN_TOO_LARGE"), "{:?}", r.diags);
+    let r = mpe_tileset::skin::skin_package(&lv, &package(&minimal(), &[]), &default_pkg());
+    assert!(r.value.is_none() && r.diags.iter().any(|d| d.code == "SKIN_TOO_LARGE"), "{:?}", r.diags);
+    assert!(t0.elapsed().as_secs() < 5);
+    // the largest grid the generator can make still skins
+    let cells = mpe_core::grid::MAX_LEVEL_CELLS;
+    let (w, h) = (cells / 32, 32u64);
+    let mut raw = Vec::new();
+    for _ in 0..h {
+        leb(0, &mut raw);
+        leb(w, &mut raw);
+    }
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": w, "height": h, "origin_ty": 0,
+                 "rle": b64(&raw)},
+        "zones": [],
+    });
+    assert!(skin(&lv, &ts).value.is_some());
+}
+
+#[test]
 fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     // an accepted block: terminal fall clamps to 1 unit/tick and run speed to its cap, so the full
     // jump is airborne about 655 million ticks and air × run speed × 1000 passed i64::MAX
