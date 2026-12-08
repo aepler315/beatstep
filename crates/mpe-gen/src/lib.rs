@@ -54,15 +54,27 @@ pub struct GenOutput {
     pub plan: Plan,
 }
 
-/// `(plan_key, level_key)` (01 sec 3).
+/// `(plan_key, level_key)` (01 sec 3). Physics and tile rules shape the plan (10 sec 3.3, 3.5), so
+/// `plan_key` also carries each part of the plan's `Shape` that they moved away from
+/// `Shape::unbound`: `min_spacing` when `min_flight + 2` binds `Δmin`, `verb_weights` when the
+/// rules (or physics) removed a verb. Where neither binds the key is the 01 sec 3 formula, so
+/// those plans stay shared across physics and rules (SPEC-NOTES 34b).
 pub fn keys(inp: &GenInput) -> (String, String) {
     let ov = inp.override_id.map(|s| json!(s)).unwrap_or(Value::Null);
     let params = inp.params.to_json();
-    let plan_key = content_id(&json!({
+    let shape = plan_shape(inp);
+    let unbound = plan::Shape::unbound(&difficulty(inp.params.difficulty));
+    let mut pk = json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "gen": GEN_VERSION, "params": params,
-    }))
-    .unwrap_or_default();
+    });
+    if shape.min_spacing != unbound.min_spacing {
+        pk["min_spacing"] = json!(shape.min_spacing);
+    }
+    if shape.weights != unbound.weights {
+        pk["verb_weights"] = json!(shape.weights);
+    }
+    let plan_key = content_id(&pk).unwrap_or_default();
     let level_key = content_id(&json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "physics": inp.physics_id, "rules": inp.rules.id(), "gen": GEN_VERSION, "params": params,
@@ -76,19 +88,18 @@ pub fn min_flight(p: &PhysicsProfile) -> i64 {
     JumpTable::new(p, 8).landing(1, 0).map(|v| v as i64).unwrap_or(TICK_HZ / 4)
 }
 
+/// The part of the plan that physics and tile rules decide (10 sec 3.3, 3.5). `keys` and
+/// `make_plan` both read it from here, so the key covers everything the plan takes from them.
+pub fn plan_shape(inp: &GenInput) -> plan::Shape {
+    let diff = difficulty(inp.params.difficulty);
+    plan::Shape::new(&diff, inp.rules, min_flight(inp.physics), inp.physics.air_jumps > 0)
+}
+
 /// Build the musical plan only (used by GEN-03 and the CLI).
 pub fn make_plan(inp: &GenInput, plan_key: &str) -> Plan {
     let song = Song::from_beats(inp.beats);
     let diff = difficulty(inp.params.difficulty);
-    plan::plan(&PlanInputs {
-        song: &song,
-        structure: inp.structure,
-        diff,
-        rules: inp.rules,
-        plan_key,
-        min_flight: min_flight(inp.physics),
-        air_jumps: inp.physics.air_jumps > 0,
-    })
+    plan::plan(&PlanInputs { song: &song, structure: inp.structure, diff, plan_key, shape: plan_shape(inp) })
 }
 
 struct Built {
