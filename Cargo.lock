@@ -315,6 +315,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.8.9",
+ "mpe-align",
  "mpe-beat",
  "mpe-core",
  "mpe-fingerprint",

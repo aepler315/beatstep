@@ -35,6 +35,9 @@ commands:
   skin <level.json> <file.mptiles> [out]  skin a generated level with a tileset (10 sec 10)
   gen <beats> <structure> <physics> <difficulty> <salt> [out.json]
                                           generate and verify a level (spec 10)
+  gen-live <live audio> <studio audio> <difficulty> <salt> [out.json]
+                                          a level for a live recording that keeps the
+                                          studio level's moves where the versions align (10 sec 7)
   gen-sweep <fixtures dir> <salts>        generation sweep over fixture and synthetic songs (GEN-05)
   id <file.json>                          print the content id of a JSON artifact
   jcs <file.json>                         print the RFC 8785 canonical form of a JSON artifact
@@ -101,6 +104,10 @@ fn main() -> ExitCode {
             }
         }
         Some("gen") => gen::cmd_gen(&args),
+        Some("gen-live") if args.len() >= 5 => match (args[3].parse::<u8>(), args[4].parse::<u32>()) {
+            (Ok(d), Ok(salt)) => cmd_gen_live(&args[1], &args[2], d, salt, args.get(5)),
+            _ => Err("gen-live needs a difficulty (1 to 5) and a whole-number salt".into()),
+        },
         Some("pack-tileset") => tiles::cmd_pack(&args),
         Some("tileset") => tiles::cmd_tileset(&args),
         Some("skin") => tiles::cmd_skin(&args),
@@ -358,6 +365,83 @@ fn cmd_align(pa: &str, pb: &str, kind: Option<&str>) -> Result<(), String> {
     let art = al.to_artifact(ba["id"].as_str().unwrap_or(""), bb["id"].as_str().unwrap_or(""), &out.diags);
     println!("{}", serde_json::to_string_pretty(&art).unwrap());
     Ok(())
+}
+
+/// `gen-live LIVE STUDIO D SALT [out]`: generates the studio level, aligns the live recording
+/// to it as a version (08) and generates the live level with the transfer (10 sec 7). Without
+/// a usable alignment it says so and writes the plain live level.
+fn cmd_gen_live(pl: &str, ps: &str, d: u8, salt: u32, out: Option<&String>) -> Result<(), String> {
+    use mpe_gen::{GenInput, GenParams, TileRules, Transfer};
+    let (xl, xs) = (canonical(pl)?, canonical(ps)?);
+    let (bl, sl, fl) = analysis(pl, &xl)?;
+    let (bs, ss, fs) = analysis(ps, &xs)?;
+    let p = mpe_physics::default_profile();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(d, salt);
+    let id = |v: &Value| v["id"].as_str().unwrap_or("").to_string();
+    let gen = |b: &Value, s: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (id(b), id(s));
+        mpe_gen::generate(&GenInput {
+            beats: b,
+            beats_id: &bid,
+            structure: s,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        })
+    };
+    let studio = gen(&bs, &ss, None);
+    let studio =
+        studio.value.ok_or_else(|| format!("{ps}: no level: {}", serde_json::to_string(&studio.diags).unwrap()))?;
+    let side_l = mpe_align::Side::from_artifacts(&bl, &sl)?;
+    let side_s = mpe_align::Side::from_artifacts(&bs, &ss)?;
+    let vl = mpe_fingerprint::version::features(&fl, &xl, &ints(&bl["beats"]), &ints(&bl["downbeats"]));
+    let vs = mpe_fingerprint::version::features(&fs, &xs, &ints(&bs["beats"]), &ints(&bs["downbeats"]));
+    let al = mpe_align::align_version(&side_l, &vl, &side_s, &vs);
+    for dg in &al.diags {
+        eprintln!("{} {}", dg.code, dg.message);
+    }
+    let weak = al.diags.iter().any(|dg| dg.code == "ALN_WEAK");
+    let art = al.value.map(|a| a.to_artifact(&id(&bl), &id(&bs), &al.diags));
+    let key = studio.level["level_key"].as_str().unwrap_or("").to_string();
+    let r = match &art {
+        Some(art) => {
+            if weak {
+                eprintln!("warning: the versions align weakly, so the transfer may follow the studio level loosely");
+            }
+            let tr = Transfer {
+                alignment: art,
+                alignment_id: art["id"].as_str().unwrap_or(""),
+                reference_level_key: &key,
+                reference_plan: &studio.plan,
+                reference_structure: &ss,
+            };
+            gen(&bl, &sl, Some(&tr))
+        }
+        None => {
+            eprintln!("warning: no alignment, so this is the plain live level");
+            gen(&bl, &sl, None)
+        }
+    };
+    for dg in &r.diags {
+        eprintln!("{} {}", dg.code, dg.message);
+    }
+    let o = r.value.ok_or("no level")?;
+    let text =
+        serde_json::to_string(&serde_json::json!({"level": o.level, "report": o.report, "alignment": art})).unwrap();
+    match out {
+        Some(path) => std::fs::write(path, text).map_err(|e| format!("{path}: {e}")),
+        None => {
+            println!("{text}");
+            Ok(())
+        }
+    }
 }
 
 fn cmd_share_import(share: &str, audio: &str) -> Result<(), String> {

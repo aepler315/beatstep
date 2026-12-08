@@ -7,6 +7,7 @@ import { Controls } from './input.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
+import { warpAudio } from './timemap.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -138,19 +139,6 @@ $('share').addEventListener('click', async () => {
   }
 });
 
-// Moves the recipient's audio onto the sharer's timeline: `s_share = s + offset` (07 sec 6).
-function alignAudio(song, offsetSamples) {
-  const shift = Math.round((offsetSamples * song.rate) / SR);
-  if (!shift) return;
-  song.pcm = song.pcm.map((ch) => {
-    const out = new Float32Array(Math.max(0, ch.length + shift));
-    if (shift > 0) out.set(ch, shift);
-    else out.set(ch.subarray(-shift));
-    return out;
-  });
-  song.frames = song.pcm[0].length;
-}
-
 function useShared(out) {
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
@@ -185,7 +173,7 @@ $('sharefile').addEventListener('change', async (e) => {
       status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
       return;
     }
-    if (out.map.kind !== 'identity') alignAudio(state.song, out.map.offset_samples);
+    warpAudio(state.song, out.map);
     useShared(out);
     const notes = warn.map((d) => d.message).join(' ');
     status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);

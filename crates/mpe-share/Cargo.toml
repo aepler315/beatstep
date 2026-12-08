@@ -11,6 +11,7 @@ mpe-beat.workspace = true
 mpe-physics.workspace = true
 mpe-gen.workspace = true
 mpe-fingerprint.workspace = true
+mpe-align.workspace = true
 serde_json.workspace = true
 miniz_oxide = "0.8"
 crc32fast = "1"

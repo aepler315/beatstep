@@ -207,7 +207,7 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
     let (plan_key, level_key) = keys(inp);
     let plan = make_plan(inp, &plan_key);
     if let Some((moved, aligned)) = plan.transferred {
-        let share = if aligned > 0 { moved * 1000 / aligned } else { 0 };
+        let share = (moved * 1000).checked_div(aligned).unwrap_or(0);
         diags.push(Diag::info(
             "GEN_TRANSFER_RATE",
             format!(

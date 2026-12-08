@@ -1,5 +1,5 @@
 //! Print a live variant's truth summary and write it as WAV.
-//! `cargo run --release -p mpe-songgen --example live_probe -- <seed> <variant> [out.wav]`
+//! `cargo run --release -p mpe-songgen --example live_probe -- <seed> <variant> [out.wav] [studio.wav]`
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let seed: u64 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
@@ -19,23 +19,30 @@ fn main() {
     println!("label map: {:?}", t.label_map);
     println!("bars {} ({} live-only)", t.bar_map.len(), t.bar_map.iter().filter(|b| b.is_none()).count());
     if let Some(p) = a.get(3) {
-        let mut w = Vec::new();
-        let n = s.pcm.len() as u32;
-        w.extend(b"RIFF");
-        w.extend((36 + n * 2).to_le_bytes());
-        w.extend(b"WAVEfmt ");
-        w.extend(16u32.to_le_bytes());
-        w.extend(1u16.to_le_bytes());
-        w.extend(1u16.to_le_bytes());
-        w.extend(22_050u32.to_le_bytes());
-        w.extend((22_050u32 * 2).to_le_bytes());
-        w.extend(2u16.to_le_bytes());
-        w.extend(16u16.to_le_bytes());
-        w.extend(b"data");
-        w.extend((n * 2).to_le_bytes());
-        for v in &s.pcm {
-            w.extend(((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-        }
-        std::fs::write(p, w).unwrap();
+        write_wav(p, &s.pcm);
     }
+    if let Some(p) = a.get(4) {
+        write_wav(p, &mpe_songgen::render(seed, form).pcm);
+    }
+}
+
+fn write_wav(p: &str, pcm: &[f32]) {
+    let mut w = Vec::new();
+    let n = pcm.len() as u32;
+    w.extend(b"RIFF");
+    w.extend((36 + n * 2).to_le_bytes());
+    w.extend(b"WAVEfmt ");
+    w.extend(16u32.to_le_bytes());
+    w.extend(1u16.to_le_bytes());
+    w.extend(1u16.to_le_bytes());
+    w.extend(22_050u32.to_le_bytes());
+    w.extend((22_050u32 * 2).to_le_bytes());
+    w.extend(2u16.to_le_bytes());
+    w.extend(16u16.to_le_bytes());
+    w.extend(b"data");
+    w.extend((n * 2).to_le_bytes());
+    for v in pcm {
+        w.extend(((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    std::fs::write(p, w).unwrap();
 }

@@ -13,6 +13,7 @@ struct Fixture {
     pcm: Vec<f32>,
     bytes: Vec<u8>,
     level_key: String,
+    beats: Vec<i64>,
 }
 
 /// Seed 3 (`IVCVCBCCO`, about four minutes): analyze, generate at difficulty 3, export.
@@ -66,6 +67,7 @@ fn fixture() -> &'static Fixture {
             pcm: song.pcm,
             bytes: r.value.expect("share"),
             level_key: out.level["level_key"].as_str().unwrap().to_string(),
+            beats: beats["beats"].as_array().unwrap().iter().filter_map(|x| x.as_i64()).collect(),
         }
     })
 }
@@ -116,6 +118,12 @@ fn share03_speed_changed_copy_warns_and_maps_linearly() {
         assert!((i.map.a - sp).abs() < 1e-3, "a {} for speed {sp}", i.map.a);
         assert!(i.map.c.abs() < 2_000.0, "c {}", i.map.c);
         assert_eq!(key(&i), f.level_key);
+        // the map, re-measured on the excerpt windows, lands every beat within 5 ms (ALN-01)
+        let beats = &f.beats;
+        let worst =
+            beats.iter().map(|&s| (i.map.to_recipient(s) as f64 - s as f64 / sp).abs() / 22.05).fold(0.0f64, f64::max);
+        eprintln!("speed {sp}: worst beat error {worst:.2} ms");
+        assert!(worst <= 5.0, "speed {sp}: worst beat error {worst:.2} ms");
     }
 }
 

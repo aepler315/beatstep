@@ -132,7 +132,7 @@ jobs:
           path: beat-eval.json
 
   fingerprint-eval:
-    name: fingerprint and version reports (FP-03..07)
+    name: fingerprint, version and alignment reports (FP-03..07, ALN-03)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -144,6 +144,11 @@ jobs:
         run: cargo run --release --locked -p mpe-fingerprint --example fp_eval -- 4
       - name: Studio against live versions with the beat tracker (report)
         run: cargo run --release --locked -p mpe-fingerprint --example version_eval -- 8 2
+      - name: Version alignment end to end with the beat tracker (ALN-03 report) and artifact schemas
+        run: |
+          cargo run --release --locked -p mpe-align --example aln_eval -- 8 2 target/aln-artifacts
+          pip install --quiet "jsonschema>=4.18"
+          python3 -I tools/validate_schemas.py target/aln-artifacts
 
   fuzz-smoke:
     name: fuzz smoke (ING-08, TS-09)

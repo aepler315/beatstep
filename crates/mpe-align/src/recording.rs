@@ -199,3 +199,66 @@ fn empty() -> Alignment {
         label_map: Vec::new(),
     }
 }
+
+/// A linear share map re-measured on a fingerprint excerpt (13 sec 6.2 with 08 sec 3): the
+/// recipient sample of a bundle sample is `(s − c)/a`; `anchors` (bundle, recipient) replace
+/// the line when the windows disagree with it by more than `DRIFT_MS`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExcerptFit {
+    pub a: f64,
+    pub c: f64,
+    pub anchors: Vec<(i64, i64)>,
+}
+
+/// Re-measures `s_bundle = a·s_recipient + c` in each window of the excerpt's onset envelope.
+/// With fewer than two usable windows the guess comes back unchanged.
+pub fn refine_on_excerpt(print: &Print, q: &Query, a: f64, c: f64) -> Outcome<ExcerptFit> {
+    let mut diags: Diagnostics = Vec::new();
+    let guess = ExcerptFit { a, c, anchors: Vec::new() };
+    if print.onset.is_empty() || print.windows.is_empty() || a <= 0.0 {
+        return Outcome::ok(guess, diags);
+    }
+    let per = mpe_fingerprint::ENV_PER_FRAME;
+    let mut ea = vec![0.0f32; print.frames as usize * per];
+    let mut at_ = 0usize;
+    let mut spans = Vec::new();
+    for &(w0, w1) in &print.windows {
+        let (e0, len) = (w0 as usize * per, (w1 - w0) as usize * per);
+        for k in 0..len {
+            if let (Some(slot), Some(&v)) = (ea.get_mut(e0 + k), print.onset.get(at_ + k)) {
+                *slot = v as f32;
+            }
+        }
+        at_ += len;
+        spans.push((e0, e0 + len));
+    }
+    let eb: Vec<f32> = q.onset.iter().map(|&o| mpe_fingerprint::quantize_onset(o) as f32).collect();
+    let first = move |s: f64| (s - c) / a;
+    let half = dmath::round_half_even(SEARCH_S * SR as f64 / HOP as f64) as i64;
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for (s0, s1) in spans {
+        if let Some(l) = local_lag(&ea, &eb, s0, s1, &first, half) {
+            let mid = (s0 + s1) as f64 / 2.0 * HOP as f64;
+            pts.push((mid, first(mid + l * HOP as f64)));
+        }
+    }
+    if pts.len() < 2 {
+        return Outcome::ok(guess, diags);
+    }
+    let (p, qq) = fit(&pts);
+    if qq <= 0.0 {
+        return Outcome::ok(guess, diags);
+    }
+    let worst = pts.iter().map(|&(x, y)| (y - (p + qq * x)).abs()).fold(0.0f64, f64::max) / SR as f64 * 1000.0;
+    let mut out = ExcerptFit { a: 1.0 / qq, c: -p / qq, anchors: Vec::new() };
+    if pts.len() >= 3 && worst > DRIFT_MS {
+        diags.push(Diag::info(
+            "ALN_NONLINEAR_DRIFT",
+            format!("The copies drift apart by up to {worst:.0} ms against a steady speed, so the map follows each excerpt window."),
+        ));
+        out.anchors = monotone(
+            pts.iter().map(|&(x, y)| (dmath::round_half_even(x) as i64, dmath::round_half_even(y) as i64)).collect(),
+        );
+    }
+    Outcome::ok(out, diags)
+}
