@@ -1,5 +1,7 @@
 //! Jump tables and the beat-locked jump solver (spec 09 sec 5, 10 sec 5.3).
 
+use std::collections::BTreeMap;
+
 use crate::profile::{PhysicsProfile, U};
 use crate::sim::{step, Body, Input, Tiles, Void};
 
@@ -44,6 +46,11 @@ pub const TABLE_CUT_SAMPLES: usize = 4096;
 /// Most samples a [`JumpTable`] keeps across all its holds (about 96 MB); past that it drops its
 /// cached flights and recomputes them on demand, with the same results.
 pub const MAX_TABLE_SAMPLES: usize = 4 * MAX_FLIGHT_SAMPLES;
+
+/// Most holds a [`JumpTable`] keeps flights for at once; past that it drops them, like
+/// [`MAX_TABLE_SAMPLES`]. An accepted profile can need 2^24 ticks of hold to stop rising, so
+/// nothing is allocated per possible hold up front (SPEC-NOTES 45f).
+pub const MAX_TABLE_HOLDS: usize = 1 << 16;
 
 /// The samples a cut flight left out: they fall `v` units a tick, and the full flight (what
 /// [`free_flight`] returns) has `len` samples.
@@ -135,45 +142,39 @@ fn landing_in(traj: &[FlightSample], tail: Option<Tail>, dy_units: i64) -> Optio
 type Flight = (Vec<FlightSample>, Option<Tail>);
 
 /// Lazily computed jump table: `hold → trajectory` (spec 09 sec 5). Flights are kept cut (see
-/// [`TABLE_CUT_SAMPLES`]) and within [`MAX_TABLE_SAMPLES`] in all.
+/// [`TABLE_CUT_SAMPLES`]), for the holds asked for only, and within [`MAX_TABLE_SAMPLES`] and
+/// [`MAX_TABLE_HOLDS`] in all.
 pub struct JumpTable {
     pub profile: PhysicsProfile,
     pub max_drop_tiles: i64,
     pub full_hold: u32,
-    cache: Vec<Option<Flight>>,
+    cache: BTreeMap<u32, Flight>,
     /// Samples held in `cache`.
     stored: usize,
     /// The full flight [`JumpTable::get`] last returned for a cut entry (outside the budget: one
     /// flight at most, and only `get` fills it).
-    full: Option<(usize, Vec<FlightSample>)>,
+    full: Option<(u32, Vec<FlightSample>)>,
 }
 
 impl JumpTable {
     pub fn new(p: &PhysicsProfile, max_drop_tiles: i64) -> Self {
         let full_hold = full_hold_ticks(p);
-        JumpTable {
-            profile: *p,
-            max_drop_tiles,
-            full_hold,
-            cache: vec![None; full_hold as usize + 1],
-            stored: 0,
-            full: None,
-        }
+        JumpTable { profile: *p, max_drop_tiles, full_hold, cache: BTreeMap::new(), stored: 0, full: None }
     }
 
     /// The kept samples of `hold`'s flight and what was cut from it.
     fn flight(&mut self, hold: u32) -> (&[FlightSample], Option<Tail>) {
-        let h = hold.min(self.full_hold) as usize;
-        if self.cache[h].is_none() {
-            let f = flight(&self.profile, h as u32, self.max_drop_tiles + 2, TABLE_CUT_SAMPLES);
-            if self.stored + f.0.len() > MAX_TABLE_SAMPLES {
-                self.cache.iter_mut().for_each(|c| *c = None);
+        let h = hold.min(self.full_hold);
+        if !self.cache.contains_key(&h) {
+            let f = flight(&self.profile, h, self.max_drop_tiles + 2, TABLE_CUT_SAMPLES);
+            if self.stored + f.0.len() > MAX_TABLE_SAMPLES || self.cache.len() >= MAX_TABLE_HOLDS {
+                self.cache.clear();
                 self.stored = 0;
             }
             self.stored += f.0.len();
-            self.cache[h] = Some(f);
+            self.cache.insert(h, f);
         }
-        let (traj, tail) = self.cache[h].as_ref().unwrap();
+        let (traj, tail) = &self.cache[&h];
         (traj, *tail)
     }
 
@@ -182,14 +183,19 @@ impl JumpTable {
         self.stored
     }
 
+    /// Holds the table keeps a flight for now.
+    pub fn stored_holds(&self) -> usize {
+        self.cache.len()
+    }
+
     /// Trajectory for `hold` in `0..=full_hold` (0 = walk-off), as [`free_flight`] gives it.
     pub fn get(&mut self, hold: u32) -> &[FlightSample] {
-        let h = hold.min(self.full_hold) as usize;
+        let h = hold.min(self.full_hold);
         if self.flight(hold).1.is_none() {
-            return self.cache[h].as_ref().unwrap().0.as_slice();
+            return self.cache[&h].0.as_slice();
         }
         if self.full.as_ref().is_none_or(|f| f.0 != h) {
-            self.full = Some((h, free_flight(&self.profile, h as u32, self.max_drop_tiles + 2)));
+            self.full = Some((h, free_flight(&self.profile, h, self.max_drop_tiles + 2)));
         }
         self.full.as_ref().unwrap().1.as_slice()
     }
@@ -298,6 +304,27 @@ mod tests {
             }
             assert!(table.stored_samples() <= 4 * TABLE_CUT_SAMPLES);
         }
+    }
+
+    /// An accepted profile whose jump rises for 2^24 ticks: the table allocates nothing per
+    /// possible hold (it used to hold `full_hold + 1` cache slots, 768 MiB, from `new`), keeps
+    /// only the holds asked for, and answers as the full flights do.
+    #[test]
+    fn table_allocates_only_the_holds_asked_for() {
+        let mut spec = PhysicsSpec::default_spec();
+        spec.gravity_up_tps2 = "0".into();
+        spec.jump_height_tiles = "1000000000000".into();
+        let p = normalize(&spec).value.unwrap();
+        let mut table = JumpTable::new(&p, 8);
+        assert_eq!((p.gravity_up, table.full_hold), (1, 16_777_216));
+        assert_eq!(table.stored_holds(), 0);
+        let full = table.full_hold;
+        let traj = free_flight(&p, full, 10);
+        assert_eq!(table.apex(full), traj.iter().map(|s| s.dy).max().unwrap());
+        assert_eq!(table.landing(full, 0), landing_tick(&traj, 0));
+        assert_eq!(table.landing(1, 0), landing_tick(&free_flight(&p, 1, 10), 0));
+        assert_eq!(table.stored_holds(), 2);
+        assert!(table.stored_samples() <= MAX_TABLE_SAMPLES);
     }
 
     /// Past [`MAX_TABLE_SAMPLES`] the table drops its cached flights and recomputes them, with
