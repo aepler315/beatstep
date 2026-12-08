@@ -4,6 +4,7 @@ use crate::config::{Difficulty, GenParams, PitRule, Pits, TileRules};
 use crate::plan::{Class, Plan, Planned, Verb};
 use crate::world::{Col, HeightWorld, Runner, FLOOR_TY};
 use mpe_core::decimal::round_div64;
+use mpe_core::time::sample_to_tick;
 use mpe_core::{derive_seed, Pcg32, TICK_HZ};
 use mpe_physics::jump::solve_with_table;
 use mpe_physics::sim::col;
@@ -53,6 +54,8 @@ pub struct Act {
     pub pit: Option<(i64, i64, bool)>,
     /// Hold range the sweep tested at the edges.
     pub hold_min: u32,
+    /// Longest hold sequencing counts on, `hold + hold_tol` capped at the full hold (C6).
+    pub hold_seq: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -149,7 +152,9 @@ pub fn run_jump<W: Tiles>(p: &PhysicsProfile, w: &W, b0: Body, t0: i64, t: i64, 
 }
 
 /// Probes of the window sweep (10 sec 8.2), extremes first so a failing candidate stops early.
-pub fn probes(early: i64, late: i64, hold: u32, hold_min: u32, full: u32) -> Vec<Probe> {
+/// `hold_seq` (the top of the sequencing band, C6) is probed at the edges too, so the latest
+/// landing within that band is measured, not only the one at `hold` (SPEC-NOTES 34f).
+pub fn probes(early: i64, late: i64, hold: u32, hold_min: u32, hold_seq: u32, full: u32) -> Vec<Probe> {
     let mut v: Vec<Probe> = Vec::with_capacity((early + late + 10) as usize);
     let push = |off: i64, h: u32, v: &mut Vec<Probe>| {
         let pr = Probe { off, hold: h };
@@ -162,6 +167,9 @@ pub fn probes(early: i64, late: i64, hold: u32, hold_min: u32, full: u32) -> Vec
     }
     for off in [-early, late, 0] {
         push(off, hold, &mut v);
+    }
+    for off in [late, -early, 0] {
+        push(off, hold_seq, &mut v);
     }
     for off in -early..=late {
         push(off, hold, &mut v);
@@ -368,6 +376,7 @@ impl<'a> Geo<'a> {
                 lreach: lt,
                 pit: None,
                 hold_min: 0,
+                hold_seq: 0,
             };
             return Some((act, extra, land_ty));
         }
@@ -431,7 +440,9 @@ impl<'a> Geo<'a> {
                 maxland = maxland.max(l);
             }
         }
-        let late = wt.min(tn + wt - t - maxland);
+        // C6: a late press held to `hold_seq` must land within the jump buffer of the next
+        // action's on-beat press, or that press expires in the air (SPEC-NOTES 34f).
+        let late = wt.min(tn + buffer - t - maxland);
         if late < 0 {
             return self.rej("late_window_negative");
         }
@@ -486,6 +497,16 @@ impl<'a> Geo<'a> {
                 Verb::Drop => unreachable!(),
             }
         };
+        // Landing pads (10 sec 2.3, 4.2): no gap or hazard covers a section's first-beat column,
+        // where its checkpoint stands (SPEC-NOTES 34g).
+        if gap_kind != 0
+            && self.plan.sections.iter().any(|s| {
+                let c = self.runner.col(sample_to_tick(s.start_sample)).max(0);
+                c > e && c < a
+            })
+        {
+            return self.rej("checkpoint_pad");
+        }
         let mut extra: Vec<Col> = Vec::new();
         let base = st.cols.len() as i64;
         let mut pit = None;
@@ -517,7 +538,7 @@ impl<'a> Geo<'a> {
         let mut lreach = i64::MIN;
         let mut golden_land = None;
         let need_x = if c.flat { i64::MIN } else { a * U };
-        for pr in probes(early, late, hold, hold_min, full) {
+        for pr in probes(early, late, hold, hold_min, hold_seq, full) {
             match run_jump(self.p, &world, b0, t0, t, pr) {
                 RunEnd::Landed { tick, ty: lt, x } => {
                     if lt != land_ty || x + w - 1 < need_x {
@@ -537,7 +558,7 @@ impl<'a> Geo<'a> {
             }
         }
         let Some(land_tick) = golden_land else { return self.rej("no_golden") };
-        if land_tick > tn || lplus > tn + wt {
+        if land_tick > tn || lplus > tn + buffer {
             return self.rej("sequencing");
         }
         let pre = sim(self.p, &world, b0, t0, t, (0, 0));
@@ -561,6 +582,7 @@ impl<'a> Geo<'a> {
             lreach,
             pit,
             hold_min,
+            hold_seq,
         };
         Some((act, extra, tail))
     }

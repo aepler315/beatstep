@@ -176,7 +176,8 @@ impl Tileset {
     /// default tileset's art fills missing roles). A level made with other tile rules, such as a
     /// shared one with hazards for a tileset that allows none, then still shows every solid,
     /// one-way and hazard cell. Copied tiles keep their frames and autotile group, with keys and
-    /// group names prefixed by `FILL_PREFIX`, `base`'s atlases appended and no zone. Returns the
+    /// group names prefixed by `FILL_PREFIX` (and `#2`, `#3`, ... where the package already uses
+    /// the name), `base`'s atlases appended and no zone. Returns the
     /// roles filled. Collision and ids are unchanged (SPEC-NOTES).
     pub fn fill_missing_roles(&mut self, base: &Tileset) -> Vec<Role> {
         let usable = |ts: &Tileset, r: Role| ts.tiles.iter().any(|t| t.role == r && t.zone.is_none() && ts.drawable(t));
@@ -196,19 +197,60 @@ impl Tileset {
         }
         self.atlases.extend(base.atlases.iter().cloned());
         self.atlas_files.extend(base.atlas_files.iter().cloned());
-        for t in base.tiles.iter().filter(|t| roles.contains(&t.role) && base.drawable(t)) {
+        // Copied names never replace the package's own tiles or groups (11 sec 8 fills roles, it
+        // does not overwrite art): a name already taken gets `#2`, `#3`, ... (SPEC-NOTES 45i).
+        let mut taken_keys: BTreeSet<String> = self.tiles.iter().map(|t| t.key.clone()).collect();
+        let mut taken_groups: BTreeSet<String> = self.autotile.keys().cloned().collect();
+        let fresh = |taken: &mut BTreeSet<String>, name: &str| {
+            let mut n = format!("{pre}{name}");
+            let mut i = 2u64;
+            while taken.contains(&n) {
+                n = format!("{pre}{name}#{i}");
+                i += 1;
+            }
+            taken.insert(n.clone());
+            n
+        };
+        let copied: Vec<&Tile> = base.tiles.iter().filter(|t| roles.contains(&t.role) && base.drawable(t)).collect();
+        let mut key_map: BTreeMap<String, String> = BTreeMap::new();
+        for t in &copied {
+            if !key_map.contains_key(&t.key) {
+                let n = fresh(&mut taken_keys, &t.key);
+                key_map.insert(t.key.clone(), n);
+            }
+        }
+        let mut group_map: BTreeMap<String, String> = BTreeMap::new();
+        for t in &copied {
+            let Some(g) = &t.autotile else { continue };
+            if group_map.contains_key(g) {
+                continue;
+            }
+            let name = fresh(&mut taken_groups, g);
+            if let Some(grp) = base.autotile.get(g) {
+                let mut grp = grp.clone();
+                for k in grp.map.values_mut() {
+                    // A variant that is not copied still gets a name of its own, so it cannot
+                    // resolve to one of the package's tiles.
+                    let n = match key_map.get(k.as_str()) {
+                        Some(n) => n.clone(),
+                        None => {
+                            let n = fresh(&mut taken_keys, k);
+                            key_map.insert(k.clone(), n.clone());
+                            n
+                        }
+                    };
+                    *k = n;
+                }
+                self.autotile.insert(name.clone(), grp);
+            }
+            group_map.insert(g.clone(), name);
+        }
+        for t in copied {
             let mut c = t.clone();
-            c.key = format!("{pre}{}", t.key);
+            c.key = key_map[&t.key].clone();
             c.atlas = t.atlas.saturating_add(shift);
             c.zone = None;
-            if let Some(g) = &t.autotile {
-                if let Some(grp) = base.autotile.get(g) {
-                    let mut grp = grp.clone();
-                    grp.map.values_mut().for_each(|k| *k = format!("{pre}{k}"));
-                    self.autotile.insert(format!("{pre}{g}"), grp);
-                }
-                c.autotile = Some(format!("{pre}{g}"));
-            }
+            c.autotile = t.autotile.as_ref().map(|g| group_map[g].clone());
             self.tiles.push(c);
         }
         roles

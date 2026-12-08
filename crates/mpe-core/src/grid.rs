@@ -13,6 +13,12 @@ pub const SOLID: u8 = 1;
 pub const ONE_WAY: u8 = 2;
 pub const HAZARD: u8 = 3;
 
+/// The most cells a level grid may have to be generated, skinned or played: 32 Mi cells. A
+/// skinned grid takes about 9 bytes a cell (the cells plus two `u32` layers), so about 300 MB
+/// at the limit, which a browser worker can still hold. A three-hour song at the default run
+/// speed and tile band stays far below it.
+pub const MAX_LEVEL_CELLS: u64 = 1 << 25;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grid {
     pub width: u32,
