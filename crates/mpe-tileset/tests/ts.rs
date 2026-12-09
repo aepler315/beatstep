@@ -1082,3 +1082,20 @@ fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     assert_eq!(feel["jump_distance_milli_tiles"].as_i64().map(i128::from), Some(want), "{feel}");
     assert_eq!(feel["air_time_ms"].as_i64(), Some((air * 1000 / 240) as i64), "{feel}");
 }
+
+#[test]
+fn diagnostics_stop_at_the_limit_with_a_count_of_the_rest() {
+    // 5 000 bad mask keys: the first MAX_DIAGNOSTICS warnings are kept, then one note says how
+    // many more there were (11 sec 8, SPEC-NOTES 45l).
+    use mpe_tileset::manifest::MAX_DIAGNOSTICS;
+    let mut m = minimal();
+    let keys: serde_json::Map<String, Value> = (0..5000).map(|i| (format!("k{i}"), json!("ground"))).collect();
+    m["autotile"] = json!({"ground": {"mode": "bitmask4", "map": Value::Object(keys)}});
+    let r = load(&package(&m, &[]));
+    assert!(r.value.is_some());
+    assert_eq!(r.diags.len(), MAX_DIAGNOSTICS + 1);
+    let last = r.diags.last().unwrap();
+    assert_eq!(last.code, "TS_TOO_MANY_DIAGNOSTICS");
+    let more: usize = last.message.split(' ').next().unwrap().parse().unwrap();
+    assert!(MAX_DIAGNOSTICS + more >= 5000 && more < 5000, "{}", last.message);
+}

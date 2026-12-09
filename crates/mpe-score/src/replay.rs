@@ -1,7 +1,7 @@
 //! Replays (12 sec 7): `mpe.replay/1` JSON and a compact binary form of the events.
 
 use crate::loopmap::LoopMap;
-use crate::play::Assists;
+use crate::play::{Assists, MAX_PLAY_TICKS};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,6 +92,15 @@ impl Replay {
                 }
             }
         };
+        // A replay that names its length may not ask for more than the simulation budget: the
+        // run would play every tick of it (SPEC-NOTES 57m).
+        let play_ticks = match v.get("play_ticks") {
+            None | Some(Value::Null) => None,
+            Some(n) => match n.as_u64() {
+                Some(n) if n <= MAX_PLAY_TICKS => Some(n),
+                _ => return Err(format!("replay: play_ticks must be a whole number from 0 to {MAX_PLAY_TICKS}")),
+            },
+        };
         let a = &v["assists"];
         Ok(Replay {
             level_key: v["level_key"].as_str().ok_or("replay: level_key")?.to_string(),
@@ -99,7 +108,7 @@ impl Replay {
             engine_version: v["engine_version"].as_str().unwrap_or("").to_string(),
             start_tick: v["start_tick"].as_i64().unwrap_or(0),
             events,
-            play_ticks: v["play_ticks"].as_u64(),
+            play_ticks,
             assists: Assists {
                 speed_permille: a["speed_permille"].as_i64().unwrap_or(0),
                 beat_cue: a["beat_cue"].as_bool().unwrap_or(false),
