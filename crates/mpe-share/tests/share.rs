@@ -258,6 +258,25 @@ fn imported_beats_near_the_sample_limit_do_not_overflow_the_overrides() {
 }
 
 #[test]
+fn imported_downbeats_that_name_no_beat_do_not_reach_the_overrides() {
+    // set_meter counted up from a negative downbeat to the beat count, pushing some 10^11
+    // indices: the worker ran out of memory (fixed in the override code, SPEC-NOTES 24l)
+    let f = fixture();
+    let bad = tampered(f, |j| {
+        let mut d = vec![serde_json::json!(-1_000_000_000_000i64)];
+        d.extend(j["beats"]["downbeats"].as_array().unwrap().iter().cloned());
+        j["beats"]["downbeats"] = Value::Array(d);
+        j["override"] = serde_json::json!({ "schema": "mpe.override/1",
+            "ops": [{ "op": "set_meter", "meter": 3, "from_bar": 0 }] });
+    });
+    let t = std::time::Instant::now();
+    let r = import(&bad, &f.pcm);
+    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    let i = r.value.expect("the share still imports");
+    assert!(i.level.is_some(), "{:?}", codes(&r.diags));
+}
+
+#[test]
 fn an_imported_override_cannot_expand_the_beats_without_bound() {
     // two beats 2^40 samples apart and 30 tempo doublings: once over a billion beats, now
     // stopped at the override beat budget, and the timeline is then too long to build
