@@ -4,7 +4,7 @@
 // Run: node tools/web/shell-units.test.mjs
 import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
-import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
+import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
 import { StoredNumber, afterBoot, beatAt, exclusive, latest } from '../../web/src/frame.js';
 
@@ -153,6 +153,55 @@ await check('a scheduling batch ending inside the loop fade keeps the fade for t
   player.pump();
   const later = started.slice(before).filter((s) => s.when >= 0.15 && s.when < 0.7);
   assert.ok(later.length > 0 && later.every((s) => s.to === player.gain));
+});
+
+await check('a loop that ends at the end of the track still fades its last pass out (13 sec 5)', () => {
+  // A 1 s ramp at 48 kHz, looped from 0.2 s to its very end: there is no audio past the seam.
+  const rate = 48000;
+  const ramp = Float32Array.from({ length: rate }, (_, i) => i / rate);
+  const made = [];
+  const ramps = [];
+  const ctx = {
+    currentTime: 0,
+    sampleRate: rate,
+    destination: {},
+    createGain() {
+      const g = { connect() {}, gain: { setValueAtTime(v, t) { ramps.push(['set', v, t]); }, linearRampToValueAtTime(v, t) { ramps.push(['ramp', v, t]); }, cancelScheduledValues() {} } };
+      return g;
+    },
+    createBuffer(ch, n) {
+      const b = { n, data: [], copyToChannel(d, c) { b.data[c] = Float32Array.from(d); } };
+      made.push(b);
+      return b;
+    },
+    createBufferSource() {
+      return { playbackRate: { value: 1 }, connect() {}, start(when) { this.when = when; }, stop() {} };
+    },
+  };
+  const song = { rate, channels: 1, frames: rate, channel: (_, from, n) => ramp.slice(from, from + n) };
+  const player = new Player(ctx, song);
+  player.setLoop(200_000, 1_000_000);
+  const tail = player.tail;
+  assert.ok(tail, 'a tail is made though nothing follows the loop end');
+  assert.equal(tail.n, 2400, '50 ms of frames');
+  const d = tail.data[0];
+  assert.equal(d[0], ramp[rate - 1], 'it starts on the last frame, with no jump');
+  assert.equal(d[1], ramp[rate - 2]);
+  assert.equal(d[2399], ramp[rate - 2400]);
+  // Song 0.7 s plays at context time 0, so the seam is at 0.3 s: the tail fades out from there.
+  ctx.currentTime = -1.0;
+  player.start(700_000, 0);
+  const tailSrc = player.sources.find((x) => x.buffer === tail);
+  assert.ok(tailSrc && Math.abs(tailSrc.when - 0.3) < 1e-9, 'the tail plays at the seam');
+  assert.ok(ramps.some(([k, v, t]) => k === 'set' && v === 1 && Math.abs(t - 0.3) < 1e-9));
+  assert.ok(ramps.some(([k, v, t]) => k === 'ramp' && v === 0 && Math.abs(t - 0.35) < 1e-9), 'the tail fades out over 50 ms');
+  // Part of the tail past the end, the rest mirrored before it.
+  assert.deepEqual([...tailFrames([Float32Array.from([1, 2, 3, 4, 5])], 3, 2)[0]], [4, 5, 5, 4, 3]);
+  // A loop well inside the track keeps the audio after its end as it is.
+  const inner = new Player(ctx, song);
+  inner.setLoop(200_000, 500_000);
+  assert.equal(inner.tail.data[0][0], ramp[24000]);
+  assert.equal(inner.tail.data[0][2399], ramp[24000 + 2399]);
 });
 
 await check('context time is on the scheduling clock on both paths, so output latency comes off once (12 sec 1)', () => {
