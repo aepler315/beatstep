@@ -350,7 +350,11 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
         zone_of_col[col as usize].and_then(|zi| zinfo[zi]["zone"].as_str().map(String::from))
     };
 
-    // 1. Collision variants by neighbour mask.
+    // 1. Collision variants by neighbour mask. The art depends only on the cell's level zone,
+    // role and mask, and finding a tile walks the tile list, so each choice is made once and
+    // kept: per cell it cost a full scan of a large package for every collision cell.
+    let mut base_of: BTreeMap<(Option<usize>, Role), Option<&crate::Tile>> = BTreeMap::new();
+    let mut chosen: BTreeMap<(Option<usize>, Role, u32), u32> = BTreeMap::new();
     for row in 0..hi {
         let ty = o + row;
         for col in 0..wi {
@@ -361,24 +365,25 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                 HAZARD => Role::Hazard,
                 _ => continue,
             };
-            let z = zname(col);
-            let Some(base) = role_tile(ts, role, z.as_deref()) else { continue };
-            let key = match base.autotile.as_ref().and_then(|g| ts.autotile.get(g)) {
+            let zi = zone_of_col[col as usize];
+            let base = *base_of.entry((zi, role)).or_insert_with(|| role_tile(ts, role, zname(col).as_deref()));
+            let Some(base) = base else { continue };
+            let id = match base.autotile.as_ref().and_then(|g| ts.autotile.get(g)) {
                 Some(grp) => {
-                    // A variant with no frames or atlas image counts as missing, and so does one
-                    // made for another zone: zoned tiles appear only in their zone (11 sec 6).
-                    let ok = |k: &&String| ts.tile(k).is_some_and(|t| ts.drawable(t) && in_zone(t, z.as_deref()));
                     let m = autotile::mask(&g, col, ty, grp.mode);
-                    grp.map
-                        .get(&m)
-                        .filter(ok)
-                        .or_else(|| grp.map.get(&0).filter(ok))
-                        .cloned()
-                        .unwrap_or_else(|| base.key.clone())
+                    *chosen.entry((zi, role, m)).or_insert_with(|| {
+                        // A variant with no frames or atlas image counts as missing, and so does
+                        // one made for another zone: zoned tiles appear only in their zone (11 sec 6).
+                        let z = zname(col);
+                        let ok = |k: &&String| ts.tile(k).is_some_and(|t| ts.drawable(t) && in_zone(t, z.as_deref()));
+                        let key =
+                            grp.map.get(&m).filter(ok).or_else(|| grp.map.get(&0).filter(ok)).unwrap_or(&base.key);
+                        pal.id(key)
+                    })
                 }
-                None => base.key.clone(),
+                None => *chosen.entry((zi, role, u32::MAX)).or_insert_with(|| pal.id(&base.key)),
             };
-            collision[(row * wi + col) as usize] = pal.id(&key);
+            collision[(row * wi + col) as usize] = id;
         }
     }
 
