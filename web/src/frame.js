@@ -113,3 +113,23 @@ export function afterBoot(ready, fn) {
     return fn(...args);
   };
 }
+
+/**
+ * `fn` that runs one call at a time: a call while one is still running is ignored and returns
+ * `undefined`. `busy(true)` and `busy(false)` bracket each run, e.g. to disable a button.
+ * Used for the tap test, which a second press would run twice over itself (SPEC-NOTES 57k).
+ */
+export function exclusive(fn, busy = () => {}) {
+  let running = false;
+  return async (...args) => {
+    if (running) return undefined;
+    running = true;
+    busy(true);
+    try {
+      return await fn(...args);
+    } finally {
+      running = false;
+      busy(false);
+    }
+  };
+}

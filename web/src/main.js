@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -19,7 +19,10 @@ const state = {
   defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
-  song: null, // { name, beats, structure, rate, channels, frames, pcm, pcm0, imported }
+  // { name, beats, structure, rate, channels, frames, read, frames0, read0, imported }: the
+  // worker keeps the audio; `read0` reads the decoded frames (`frames0` of them) and `read`
+  // the song as it plays, moved onto a share's timeline (SPEC-NOTES 57l)
+  song: null,
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
   recipe: null, // { tileset, tilesetUrl, difficulty } the current level was generated with
@@ -46,6 +49,11 @@ function ask(msg, transfer = []) {
     pending.set(id, { resolve, reject });
     worker.postMessage({ ...msg, id }, transfer);
   });
+}
+
+/** Reads frames of the worker's track `rev` (13 sec 2, SPEC-NOTES 57l). */
+function trackReader(rev) {
+  return (from, n) => ask({ type: 'pcm', from, n, rev }).then((r) => r.pcm);
 }
 
 function status(text) {
@@ -118,7 +126,8 @@ $('file').addEventListener('change', async (e) => {
     // a level for the previous song may have come back meanwhile
     $('play').disabled = true;
     $('share').disabled = true;
-    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, pcm: r.pcm, pcm0: r.pcm };
+    const read0 = trackReader(r.rev);
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0 };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
@@ -301,16 +310,25 @@ async function play() {
   const heardOffset = latencyUs + settings.offsetUs;
   const game = new Game(JSON.stringify(level.level), song.beats, JSON.stringify(level.physics), JSON.stringify(assists), heardOffset);
   state.game = game;
-  const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, channel: (c, from, n) => song.pcm[c].subarray(from, from + n) };
+  // The song's audio is read from the worker a chunk at a time (13 sec 2, SPEC-NOTES 57l).
+  const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, read: song.read };
   const player = new Player(ctx, pcm);
+  player.onError = (err) => status(`The song's audio could not be read: ${err.error || err}`);
   const endUs = Math.floor((song.frames * 1e6) / song.rate);
   const starts = phraseStartsUs(song.beatsV, JSON.parse(song.structure));
   const loopStart = [...starts].reverse().find((s) => s < endUs && endUs - s >= 4_000_000) ?? Math.max(0, endUs - 8_000_000);
   if (game.set_loop(loopStart, endUs)) player.setLoop(loopStart, endUs);
 
+  const s0 = game.start_song_us();
+  // The first seconds are read before play starts, so the song does not start late.
+  await player.prepare(s0);
+  if (state.game !== game || state.song !== song || state.level !== level) {
+    // Another play, song or level took over while the audio was read.
+    player.finish(null);
+    return;
+  }
   const lead = 0.15;
   const startAt = ctx.currentTime + lead;
-  const s0 = game.start_song_us();
   game.start(startAt * 1e6, s0);
   player.start(s0, startAt, assists.speed_permille);
 
@@ -464,19 +482,31 @@ $('tsfetch').addEventListener('click', async () => {
   }
 });
 
-$('taptest').addEventListener('click', async () => {
-  const ctx = new AudioContext({ latencyHint: 'interactive' });
-  await ctx.resume();
-  status('Tap along with the 16 clicks (any key or the screen).');
-  const r = await tapTest(ctx, (n) => status(`Tap along… ${n}`));
-  ctx.close();
-  if (r.try_again) status(`Those taps were too uneven (${r.used} usable). Try again.`);
-  else {
-    settings.offsetUs = r.offset_us;
-    $('offset').textContent = `${Math.round(r.offset_us / 1000)} ms`;
-    status(`Audio offset set to ${Math.round(r.offset_us / 1000)} ms from ${r.used} taps.`);
-  }
-});
+// One tap test at a time: the button is off while it runs, and a press meanwhile is ignored.
+const calibrate = exclusive(
+  async () => {
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    try {
+      await ctx.resume();
+      status('Tap along with the 16 clicks (any key or the screen).');
+      const r = await tapTest(ctx, (n) => status(`Tap along… ${n}`));
+      if (r.try_again) status(`Those taps were too uneven (${r.used} usable). Try again.`);
+      else {
+        settings.offsetUs = r.offset_us;
+        $('offset').textContent = `${Math.round(r.offset_us / 1000)} ms`;
+        status(`Audio offset set to ${Math.round(r.offset_us / 1000)} ms from ${r.used} taps.`);
+      }
+    } catch (err) {
+      status(`The tap test did not run: ${err.message || err}`);
+    } finally {
+      ctx.close();
+    }
+  },
+  (busy) => {
+    $('taptest').disabled = busy;
+  },
+);
+$('taptest').addEventListener('click', () => calibrate());
 
 ready = boot();
 ready.catch((err) => status(`The engine did not start: ${err.message || err}`));
