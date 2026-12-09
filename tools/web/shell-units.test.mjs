@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, exclusive, latest } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -202,6 +202,34 @@ await check('a loop that ends at the end of the track still fades its last pass 
   inner.setLoop(200_000, 500_000);
   assert.equal(inner.tail.data[0][0], ramp[24000]);
   assert.equal(inner.tail.data[0][2399], ramp[24000 + 2399]);
+});
+
+await check('the beat cue flashes on the grid of the section heard (12 sec 6)', () => {
+  // Whole beats: on the beat, then fading over a third of it.
+  assert.equal(cueLevel(7, 1), 1);
+  assert.equal(cueLevel(7.5, 1), 0);
+  // Half beats: the off-beat is a grid time too, and so are quarter beats at div 4.
+  assert.equal(cueLevel(7.5, 2), 1);
+  assert.equal(cueLevel(7.25, 2), 0, 'between half beats it is dark');
+  assert.ok(Math.abs(cueLevel(7.6, 2) - 0.4) < 1e-9, 'a tenth of a beat after the off-beat');
+  assert.equal(cueLevel(7.25, 4), 1);
+  assert.equal(cueLevel(7.75, 4), 1);
+  assert.equal(cueLevel(7.125, 4), 0);
+  assert.equal(cueLevel(-0.5, 2), 1, 'before the first beat (count-in) too');
+  // Sections by their first beat: 4 beats to a bar, 2 bars to a phrase.
+  const st = {
+    bars: Array.from({ length: 12 }, (_, i) => ({ start_beat: 4 * i, beats: 4 })),
+    phrases: Array.from({ length: 6 }, (_, i) => ({ start_bar: 2 * i, bars: 2 })),
+    sections: [{ start_phrase: 0 }, { start_phrase: 2 }, { start_phrase: 5 }],
+  };
+  const starts = sectionStartBeats(st);
+  assert.deepEqual(starts, [0, 16, 40]);
+  assert.equal(sectionAt(starts, -0.3), 0);
+  assert.equal(sectionAt(starts, 15.99), 0);
+  assert.equal(sectionAt(starts, 16), 1);
+  assert.equal(sectionAt(starts, 39.5), 1);
+  assert.equal(sectionAt(starts, 400), 2);
+  assert.equal(sectionAt([], 3), 0);
 });
 
 await check('context time is on the scheduling clock on both paths, so output latency comes off once (12 sec 1)', () => {

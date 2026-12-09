@@ -58,6 +58,37 @@ export function beatAt(beats, songUs) {
   return lo + (s - b[lo]) / Math.max(1, next - b[lo]);
 }
 
+/** The first beat of each structure section, in section order (the first takes the pickup). */
+export function sectionStartBeats(st) {
+  const bars = st.bars || [];
+  const phrases = st.phrases || [];
+  return (st.sections || []).map((sec, i) => (i === 0 ? 0 : (bars[phrases[sec.start_phrase]?.start_bar]?.start_beat ?? 0)));
+}
+
+/** The section holding fractional beat `beat`, given each section's first beat. */
+export function sectionAt(starts, beat) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  if (hi < 0) return 0;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (starts[m] <= beat) lo = m;
+    else hi = m - 1;
+  }
+  return lo;
+}
+
+/**
+ * How bright the beat cue is at fractional beat `beat` on a grid of `div` times per beat: full
+ * on every grid time, gone a third of the way to the next (12 sec 6). Half and quarter beat
+ * sections are judged against their finer grid, so the cue flashes on it too (SPEC-NOTES 57q).
+ */
+export function cueLevel(beat, div = 1) {
+  const d = Math.max(1, Math.floor(div) || 1);
+  const phase = (((beat * d) % 1) + 1) % 1;
+  return Math.max(0, 1 - phase * 3);
+}
+
 /**
  * A number kept in web storage when the browser allows it and in memory either way. Reading or
  * writing storage can throw (storage disabled by policy, a full quota); then the value lives on

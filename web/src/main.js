@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -107,6 +107,9 @@ $('file').addEventListener('change', async (e) => {
   try {
     const bytes = await f.arrayBuffer();
     if (!current()) return; // a later pick is being read or analysed
+    // The analysis replaces the worker's track, which a running session reads its audio from,
+    // so that session ends first (SPEC-NOTES 57r).
+    endSession();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
     if (!current()) return;
     const beats = JSON.parse(r.beats);
@@ -195,7 +198,10 @@ async function play() {
   const player = new Player(ctx, pcm);
   player.onError = (err) => status(`The song's audio could not be read: ${err.error || err}`);
   const endUs = Math.floor((song.frames * 1e6) / song.rate);
-  const starts = phraseStartsUs(song.beatsV, JSON.parse(song.structure));
+  const structure = JSON.parse(song.structure);
+  const starts = phraseStartsUs(song.beatsV, structure);
+  // The beat cue flashes on the grid each section is judged against (12 sec 6).
+  const sectionBeats = sectionStartBeats(structure);
   const loopStart = [...starts].reverse().find((s) => s < endUs && endUs - s >= 4_000_000) ?? Math.max(0, endUs - 8_000_000);
   if (game.set_loop(loopStart, endUs)) player.setLoop(loopStart, endUs);
 
@@ -314,7 +320,8 @@ async function play() {
     // The beat cue and beat animations follow the audio, which repeats the last phrase past
     // the song's end; simulation and judging keep song time (SPEC-NOTES 57h).
     const heardBeat = beatAt(song.beatsV, game.audio_us(shown));
-    state.renderer.draw(game.visual_body(now, visualUs), heardBeat, shown, { fade, cue: assists.beat_cue });
+    const cueDiv = assists.beat_cue ? game.grid_div(sectionAt(sectionBeats, heardBeat)) : 1;
+    state.renderer.draw(game.visual_body(now, visualUs), heardBeat, shown, { fade, cue: assists.beat_cue, cueDiv });
     $('hud').textContent = `deaths ${game.body()[8]}`;
     requestAnimationFrame(tick);
   };
