@@ -65,8 +65,23 @@ pub struct Model {
     /// `(start_phrase, phrases, cluster, free_play override)`.
     pub sections: Vec<(usize, usize, usize, Option<bool>)>,
     pub evidence: Vec<f64>,
-    /// σ between sections, by section index at analysis time.
+    /// σ between sections, by section index; recomputed when an override moves a boundary.
     pub sigma: Vec<Vec<f64>>,
+    /// The bar vectors σ is computed from (empty when the song is too short for sections).
+    pub bar_vectors: Vec<[f64; features::DIM]>,
+}
+
+/// Each section's bars as `(first_bar, bars)`.
+fn section_spans(m: &Model) -> Vec<(usize, usize)> {
+    let k = m.bars.len();
+    let phrase_bar = |p: usize| m.phrases.get(p).map(|x| x.0).unwrap_or(k);
+    m.sections
+        .iter()
+        .map(|&(sp, np, _, _)| {
+            let a = phrase_bar(sp);
+            (a, phrase_bar(sp + np).saturating_sub(a))
+        })
+        .collect()
 }
 
 /// The analysis itself, from precomputed features.
@@ -81,7 +96,7 @@ pub fn analyze_model(f: &Features, pcm: &[f32], beats: &[i64], downbeats: &[i64]
     let k = bars.len();
     if k == 0 {
         diags.push(Diag::info("STR_SHORT_SONG", "This song is very short, so it is one section."));
-        return Model { bars, phrases: vec![], sections: vec![], evidence: vec![], sigma: vec![] };
+        return Model { bars, phrases: vec![], sections: vec![], evidence: vec![], sigma: vec![], bar_vectors: vec![] };
     }
     let v = features::bar_vectors(f, pcm, beats, &bars);
     let s = ssm::ssm(&v);
@@ -90,24 +105,36 @@ pub fn analyze_model(f: &Features, pcm: &[f32], beats: &[i64], downbeats: &[i64]
         diags.push(Diag::info("STR_SHORT_SONG", "This song is very short, so it is one section."));
         let phrases: Vec<(usize, usize)> = (0..k).step_by(4).map(|b| (b, 4.min(k - b))).collect();
         let np = phrases.len();
-        return Model { bars, phrases, sections: vec![(0, np, 0, None)], evidence: e, sigma: vec![vec![1.0]] };
+        return Model {
+            bars,
+            phrases,
+            sections: vec![(0, np, 0, None)],
+            evidence: e,
+            sigma: vec![vec![1.0]],
+            bar_vectors: vec![],
+        };
     }
     let phrases = segment::phrase_dp(&e);
     let secs = segment::section_dp(&phrases, &e, &s);
-    let bar_span = |sp: usize, np: usize| {
-        let a = phrases[sp].0;
-        let b = phrases.get(sp + np).map(|p| p.0).unwrap_or(k);
-        (a, b - a)
+    let mut m = Model {
+        bars,
+        phrases,
+        sections: secs.iter().map(|&(sp, np)| (sp, np, 0, None)).collect(),
+        evidence: e,
+        sigma: vec![],
+        bar_vectors: v,
     };
-    let spans: Vec<(usize, usize)> = secs.iter().map(|&(sp, np)| bar_span(sp, np)).collect();
-    let sigma = segment::sigma_matrix(&spans, &v);
-    let cl = segment::cluster(&sigma, segment::THETA);
-    let sections = secs.iter().zip(&cl).map(|(&(sp, np), &c)| (sp, np, c, None)).collect();
-    Model { bars, phrases, sections, evidence: e, sigma }
+    m.sigma = segment::sigma_matrix(&section_spans(&m), &m.bar_vectors);
+    let cl = segment::cluster(&m.sigma, segment::THETA);
+    for (sec, c) in m.sections.iter_mut().zip(cl) {
+        sec.2 = c;
+    }
+    m
 }
 
 /// Apply structure override ops (06 sec 8); other ops are ignored here.
 pub fn apply_ops(m: &mut Model, ops: &[Value], diags: &mut Diagnostics) {
+    let spans = section_spans(m);
     for (i, op) in ops.iter().enumerate() {
         let ok = match op["op"].as_str() {
             Some("move_section_boundary") => move_boundary(m, op["section"].as_u64(), op["bars"].as_i64()),
@@ -127,6 +154,13 @@ pub fn apply_ops(m: &mut Model, ops: &[Value], diags: &mut Diagnostics) {
                     .at(format!("/ops/{i}")),
             );
         }
+    }
+    // A moved boundary moves music between two sections: their σ is taken again from the new
+    // spans, so label similarity describes what the sections now hold. Labels stay as the
+    // clusters and any relabel ops left them (SPEC-NOTES 68a).
+    let now = section_spans(m);
+    if now != spans && m.bar_vectors.len() == m.bars.len() {
+        m.sigma = segment::sigma_matrix(&now, &m.bar_vectors);
     }
 }
 
@@ -400,7 +434,42 @@ mod tests {
             sections: vec![(0, 2, 0, None), (2, 3, 1, None), (5, 1, 0, None)],
             evidence: vec![0.0; 24],
             sigma: vec![vec![1.0; 3]; 3],
+            bar_vectors: vec![],
         }
+    }
+
+    #[test]
+    fn a_moved_boundary_recomputes_section_similarity() {
+        // bars that differ from each other, so σ depends on which bars a section holds
+        let mut x = 7u64;
+        let v: Vec<[f64; features::DIM]> = (0..24)
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    (x >> 40) as f64 / (1u64 << 24) as f64
+                })
+            })
+            .collect();
+        let mut m = model();
+        m.bar_vectors = v.clone();
+        m.sigma = segment::sigma_matrix(&section_spans(&m), &v);
+        let before = m.sigma.clone();
+        let mut diags = Diagnostics::new();
+        let ops = [
+            json!({"op": "relabel", "section": 2, "label": "B"}),
+            json!({"op": "move_section_boundary", "section": 1, "bars": 4}),
+        ];
+        apply_ops(&mut m, &ops, &mut diags);
+        assert_eq!(section_spans(&m), vec![(0, 12), (12, 8), (20, 4)]);
+        assert_eq!(m.sigma, segment::sigma_matrix(&[(0, 12), (12, 8), (20, 4)], &v));
+        assert_ne!(m.sigma, before, "the moved phrase changes what the sections hold");
+        assert_eq!(m.sections[2].2, m.sections[1].2, "the relabel is kept");
+        // a move that changes nothing leaves σ alone
+        let mut same = model();
+        same.bar_vectors = v.clone();
+        same.sigma = before.clone();
+        apply_ops(&mut same, &[json!({"op": "move_section_boundary", "section": 1, "bars": 0})], &mut diags);
+        assert_eq!(same.sigma, before);
     }
 
     #[test]
