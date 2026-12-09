@@ -237,6 +237,9 @@ def convert(src, dst, do_pin):
     bad = [n for n, v in t.items() if not np.isfinite(v).all()]
     if bad:
         raise SystemExit(f"{src}: tensor {bad[0]} holds a value that is not a finite number")
+    neg = [n for n, v in t.items() if n.endswith(".running_var") and (v < 0).any()]
+    if neg:
+        raise SystemExit(f"{src}: tensor {neg[0]} holds a negative variance")
     data = write_mpnn(Path(src).stem, plain_hparams(ckpt), t)
     Path(dst).write_bytes(data)
     sha = hashlib.sha256(data).hexdigest()

@@ -289,3 +289,51 @@ fn non_finite_weights_are_refused_when_loading() {
         assert!(e.contains(target) && e.contains("finite"), "{e}");
     }
 }
+
+/// A finite but negative batch-norm variance passed the finite check, and its square root put
+/// NaN into the logits: a dense beat grid instead of the classic fallback (04 on NaN).
+#[test]
+fn negative_batch_norm_variances_are_refused_when_loading() {
+    let bytes = weights::random("tiny", TINY, 5);
+    let w = weights::Weights::parse(&bytes).unwrap();
+    let vars: Vec<String> = w.tensors.keys().filter(|n| n.ends_with(".running_var")).cloned().collect();
+    assert!(!vars.is_empty());
+    let a = audio(clicks(8.0, 120.0));
+    let classic = analyze_beats(&a, &BeatParams::default()).value.unwrap().artifact;
+    let with = |name: &str, i: usize, x: f32, also: Option<(&str, f32)>| {
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| {
+                let mut d = t.data.clone();
+                if n == name {
+                    d[i] = x;
+                }
+                if let Some((m, y)) = also {
+                    if n == m {
+                        d[i] = y;
+                    }
+                }
+                (n.clone(), t.shape.clone(), d)
+            })
+            .collect();
+        let file = weights::Weights::write("bad-var", w.header["hparams"].clone(), &tensors);
+        nn::BeatThis::from_weights(&weights::Weights::parse(&file).expect("finite values parse"))
+    };
+    for name in &vars {
+        let model = with(name, 0, -1.0, None);
+        let e = model.as_ref().err().unwrap_or_else(|| panic!("{name}: loaded"));
+        assert!(e.contains("running_var") && e.contains("negative"), "{e}");
+        let r = analyze_beats_with(&a, &BeatParams { tier: Tier::Neural }, model.as_ref().ok());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"), "{name}");
+        let art = r.value.expect("classic result").artifact;
+        assert_eq!(art["tier"], "classic", "{name}");
+        assert_eq!(art["beats"], classic["beats"], "{name}");
+    }
+    // a variance of 0 is fine, but a huge weight over it folds to an infinity
+    let v = &vars[0];
+    let g = v.replace(".running_var", ".weight");
+    assert!(with(v, 0, 0.0, None).is_ok());
+    let e = with(v, 0, 0.0, Some((&g, f32::MAX))).err().expect("an infinite fold is refused");
+    assert!(e.contains("finite"), "{e}");
+}

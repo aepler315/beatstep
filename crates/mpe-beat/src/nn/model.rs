@@ -142,8 +142,17 @@ impl Bn {
         if be.len() != n || m.len() != n || v.len() != n {
             return Err(format!("{name}: batch norm sizes differ"));
         }
+        // A variance below 0 is no variance: its square root is NaN, which inference would
+        // carry into the logits (SPEC-NOTES 100d). A NaN is refused too.
+        if let Some(i) = v.iter().position(|&x| x.is_nan() || x < 0.0) {
+            return Err(format!("{name}.running_var[{i}] is {}, and a variance cannot be negative", v[i]));
+        }
         let a: Vec<f32> = (0..n).map(|i| g[i] / dmath::sqrtf(v[i] + 1e-5)).collect();
-        let b = (0..n).map(|i| be[i] - m[i] * a[i]).collect();
+        let b: Vec<f32> = (0..n).map(|i| be[i] - m[i] * a[i]).collect();
+        // finite inputs can still fold to an infinity (a huge weight over a tiny variance)
+        if let Some(i) = (0..n).find(|&i| !a[i].is_finite() || !b[i].is_finite()) {
+            return Err(format!("{name}: channel {i} folds to a value that is not a finite number"));
+        }
         Ok(Bn { a, b })
     }
 }
