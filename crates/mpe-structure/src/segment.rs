@@ -49,10 +49,13 @@ pub fn phrase_dp(e: &[f64]) -> Vec<(usize, usize)> {
 pub const MU: f64 = 1.0;
 pub const NU: f64 = 0.35;
 
-/// 2-D prefix sums of `1 − S`, for mean within-section dissimilarity in O(1).
+/// 2-D prefix sums of `1 − S`, and prefix sums of its diagonal, for mean within-section
+/// dissimilarity in O(1). Summing the diagonal per call made the section DP cubic in bars: about
+/// 20 s for 6 000 bars, a 3-hour song (SPEC-NOTES 68b).
 struct Prefix {
     n: usize,
     p: Vec<f64>,
+    d: Vec<f64>,
 }
 
 impl Prefix {
@@ -65,20 +68,21 @@ impl Prefix {
                     (1.0 - s.at(i, j)) + p[i * (n + 1) + j + 1] + p[(i + 1) * (n + 1) + j] - p[i * (n + 1) + j];
             }
         }
-        Prefix { n, p }
+        let mut d = vec![0.0; n + 1];
+        for i in 0..n {
+            d[i + 1] = d[i] + (1.0 - s.at(i, i));
+        }
+        Prefix { n, p, d }
     }
     /// Mean of `1 − S(i, j)` over `i ≠ j` in bars `a..b`; 0 for a single bar.
-    fn mean_off_diag(&self, a: usize, b: usize, s: &Mat) -> f64 {
+    fn mean_off_diag(&self, a: usize, b: usize) -> f64 {
         let m = b - a;
         if m < 2 {
             return 0.0;
         }
         let w = self.n + 1;
         let block = self.p[b * w + b] - self.p[a * w + b] - self.p[b * w + a] + self.p[a * w + a];
-        let mut diag = 0.0;
-        for i in a..b {
-            diag += 1.0 - s.at(i, i);
-        }
+        let diag = self.d[b] - self.d[a];
         (block - diag) / (m * (m - 1)) as f64
     }
 }
@@ -107,7 +111,7 @@ pub fn section_dp(phrases: &[(usize, usize)], e: &[f64], s: &Mat) -> Vec<(usize,
             let a = phrases[p].0;
             // the within term counts once per phrase, so one long section is not cheaper than
             // the sections it is made of
-            let c = psi[p] - e[a] + MU * (q - p) as f64 * pre.mean_off_diag(a, bar_end(q), s) + NU;
+            let c = psi[p] - e[a] + MU * (q - p) as f64 * pre.mean_off_diag(a, bar_end(q)) + NU;
             if c < psi[q] {
                 psi[q] = c;
                 back[q] = p;
@@ -283,4 +287,59 @@ pub fn function_guess(labels: &[usize], phrases: &[usize], intensity: &[i64]) ->
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mat(n: usize, seed: u64) -> Mat {
+        let mut x = seed;
+        let mut v = vec![0.0; n * n];
+        for i in 0..n {
+            for j in i..n {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let s = if i == j { 1.0 - (x >> 60) as f64 * 1e-17 } else { (x >> 11) as f64 / (1u64 << 53) as f64 };
+                v[i * n + j] = s;
+                v[j * n + i] = s;
+            }
+        }
+        Mat { n, v }
+    }
+
+    #[test]
+    fn mean_off_diag_matches_the_direct_sum() {
+        let s = mat(37, 3);
+        let pre = Prefix::new(&s);
+        for a in 0..37 {
+            for b in a..=37 {
+                let m = b - a;
+                let mut t = 0.0;
+                for i in a..b {
+                    for j in a..b {
+                        if i != j {
+                            t += 1.0 - s.at(i, j);
+                        }
+                    }
+                }
+                let want = if m < 2 { 0.0 } else { t / (m * (m - 1)) as f64 };
+                assert!((pre.mean_off_diag(a, b) - want).abs() < 1e-12, "{a}..{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn section_dp_takes_each_interval_in_constant_time() {
+        // 2 400 one-bar phrases: about 2.9 million intervals. Summing each interval's diagonal
+        // again made this cubic, about 2.3·10^9 steps.
+        let n = 2400;
+        let s = mat(n, 5);
+        let phrases: Vec<(usize, usize)> = (0..n).map(|p| (p, 1)).collect();
+        let e = vec![0.1; n];
+        let t = std::time::Instant::now();
+        let secs = section_dp(&phrases, &e, &s);
+        // about 0.15 s now and 1.6 s with the per-interval diagonal sum, in either profile
+        assert!(t.elapsed().as_secs_f64() < 0.8, "{:?}", t.elapsed());
+        assert_eq!(secs.iter().map(|x| x.1).sum::<usize>(), n);
+    }
 }
