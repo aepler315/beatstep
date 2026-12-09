@@ -152,6 +152,12 @@ impl Game {
         Ok(Game { s, tl, looped: None })
     }
 
+    /// Grid times per beat that a press in structure section `section` is judged against: 1,
+    /// 2 or 4 (12 sec 3, `Level::section_div`). The beat cue flashes on the same grid (12 sec 6).
+    pub fn grid_div(&self, section: u32) -> u32 {
+        self.s.level().section_div.get(section as usize).map_or(1, |&d| d.clamp(1, 4) as u32)
+    }
+
     /// Song time of the level's first tick, where playback starts.
     pub fn start_song_us(&self) -> f64 {
         mpe_score::tick_us(self.s.level().start_tick) as f64

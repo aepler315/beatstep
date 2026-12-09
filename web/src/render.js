@@ -1,5 +1,6 @@
 // Canvas renderer: draws the skin (11 sec 7) with the tileset's atlases, the player and the
 // level's markers. Drawing never feeds back into the simulation.
+import { cueLevel } from './frame.js';
 
 const U = 65536;
 
@@ -121,7 +122,8 @@ export class Renderer {
    *   locked, deaths, done], the state at the song time drawn; the camera follows it
    * @param {number} beat     fractional beat index heard now (beat pulse and animation)
    * @param {number} songUs   song time drawn
-   * @param {{ fade?: number, cue?: boolean }} opts
+   * @param {{ fade?: number, cue?: boolean, cueDiv?: number }} opts  cueDiv: grid times per beat in
+   *   the section heard (Game.grid_div), where the cue flashes
    */
   draw(body, beat, songUs, opts = {}) {
     const c = this.canvas;
@@ -211,7 +213,7 @@ export class Renderer {
     }
 
     if (opts.cue) {
-      const k = Math.max(0, 1 - (beat % 1) * 3);
+      const k = cueLevel(beat, opts.cueDiv);
       g.fillStyle = `rgba(255,255,255,${0.25 * k})`;
       g.fillRect(0, 0, w, 6 * dpr);
     }
