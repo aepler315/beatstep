@@ -200,11 +200,25 @@ async function play() {
   if (game.set_loop(loopStart, endUs)) player.setLoop(loopStart, endUs);
 
   const s0 = game.start_song_us();
-  // The first seconds are read before play starts, so the song does not start late.
+  // The first seconds are read before play starts, so the song does not start late. Stop, the
+  // tap test or another Play can end the session meanwhile, so it can be ended from here on
+  // (SPEC-NOTES 57o).
+  let cancelled = false;
+  const cancel = (why) => {
+    if (!cancelled) {
+      cancelled = true;
+      $('stop').onclick = null;
+      player.finish(null);
+    }
+    if (why) status(why);
+  };
+  state.stopSession = cancel;
+  $('stop').onclick = () => cancel('Stopped.');
   await player.prepare(s0);
+  if (cancelled) return;
   if (state.game !== game || state.song !== song || state.level !== level) {
-    // Another play, song or level took over while the audio was read.
-    player.finish(null);
+    // Another song or level took over while the audio was read.
+    cancel('');
     return;
   }
   const lead = 0.15;

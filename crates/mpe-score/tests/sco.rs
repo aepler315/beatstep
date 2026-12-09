@@ -349,6 +349,23 @@ fn sco06c_oversized_imported_levels_are_refused() {
         level["checkpoints"][0]["sample"] = i64::MAX.into();
         assert!(Level::from_json(&level).err().unwrap().contains("checkpoint sample"));
     }
+    // Tile coordinates are multiplied into physics units: 2^47 overflowed `goal.tx * U` in
+    // `at_goal`, which the golden trace checks before its first step (SPEC-NOTES 57n).
+    let mut bad =
+        vec![("/goal/tx", 1i64 << 47), ("/goal/ty", i64::MIN), ("/spawn/x", i64::MAX), ("/spawn/y", -(1i64 << 62))];
+    if f.level["checkpoints"].as_array().is_some_and(|c| !c.is_empty()) {
+        bad.push(("/checkpoints/0/tx", 1i64 << 47));
+        bad.push(("/checkpoints/0/ty", i64::MAX));
+    }
+    for (path, n) in bad {
+        let mut level = f.level.clone();
+        *level.pointer_mut(path).unwrap() = n.into();
+        let e = Level::from_json(&level).err().unwrap_or_else(|| panic!("{path} {n} was accepted"));
+        assert!(e.contains("out of range"), "{path} {n}: {e}");
+    }
+    let mut level = f.level.clone();
+    level["goal"]["tx"] = mpe_score::level::MAX_LEVEL_TILE.into();
+    assert!(Level::from_json(&level).is_ok());
     assert!(Level::from_json(&f.level).is_ok());
 }
 
