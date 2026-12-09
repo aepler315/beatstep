@@ -357,3 +357,89 @@ fn label_similarity_is_the_mean_over_each_label_pair_and_quick_for_many_labels()
     assert_eq!(art["label_similarity"].as_array().unwrap().len(), l);
     assert!(took.as_millis() < 1000, "assembling took {took:?}");
 }
+
+/// Average linkage as plainly as it can be written: rescan every section pair of every cluster
+/// pair after each merge (the clustering before 68e). Means are compared by cross
+/// multiplication, so on sums that are exact the comparison is exact and ties go to the
+/// smallest first index. The reference the faster clustering must agree with.
+fn cluster_by_rescan(sig: &[Vec<f64>], theta: f64) -> Vec<usize> {
+    let n = sig.len();
+    let mut clusters: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    loop {
+        let mut best: Option<(f64, f64, usize, usize)> = None;
+        for a in 0..clusters.len() {
+            for b in a + 1..clusters.len() {
+                let mut t = 0.0;
+                for &i in &clusters[a] {
+                    for &j in &clusters[b] {
+                        t += sig[i][j];
+                    }
+                }
+                let k = (clusters[a].len() * clusters[b].len()) as f64;
+                if best.is_none_or(|(bt, bk, _, _)| t * bk > bt * k) {
+                    best = Some((t, k, a, b));
+                }
+            }
+        }
+        match best {
+            Some((t, k, a, b)) if t / k >= theta => {
+                let mut moved = clusters.remove(b);
+                clusters[a].append(&mut moved);
+                clusters[a].sort();
+            }
+            _ => break,
+        }
+    }
+    clusters.sort_by_key(|c| c[0]);
+    let mut out = vec![0usize; n];
+    for (ci, c) in clusters.iter().enumerate() {
+        for &i in c {
+            out[i] = ci;
+        }
+    }
+    out
+}
+
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn clustering_matches_average_linkage_and_is_quick_for_many_similar_sections() {
+    use mpe_structure::segment::{cluster, THETA};
+    // Seeded matrices: noise, a few repeated parts with noise, and many exact ties. The tie
+    // values are multiples of 1/32, so every sum here is exact in f64.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rnd = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for case in 0..300 {
+        let n = 2 + case % 40;
+        let parts = 1 + case % 6;
+        let mut sig = vec![vec![1.0; n]; n];
+        for i in 0..n {
+            for j in i + 1..n {
+                let v = match case % 3 {
+                    0 => 0.5 + 0.5 * rnd(),
+                    1 => {
+                        let same = i % parts == j % parts;
+                        (if same { 0.85 } else { 0.6 }) + 0.15 * rnd() - 0.075
+                    }
+                    _ => [0.5, 0.75, 0.8125, 0.90625][(rnd() * 4.0) as usize],
+                };
+                sig[i][j] = v;
+                sig[j][i] = v;
+            }
+        }
+        assert_eq!(cluster(&sig, THETA), cluster_by_rescan(&sig, THETA), "case {case}, {n} sections");
+    }
+    // Every section like every other: the rescan took 6.5 s here on the build machine, the
+    // clustering 0.8 s.
+    let n = 2000;
+    let sig = vec![vec![0.9; n]; n];
+    let t = std::time::Instant::now();
+    let labels = cluster(&sig, THETA);
+    let ms = t.elapsed().as_millis();
+    assert!(labels.iter().all(|&l| l == 0));
+    assert!(ms < 3000, "clustering {n} alike sections took {ms} ms");
+}
