@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, stepFrame } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -109,9 +109,12 @@ async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
+// A song pick that a later pick overtook is dropped, however their reads finish (SPEC-NOTES 57m).
+const pickSong = latest();
 $('file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
+  const current = pickSong();
   status(`Analysing ${f.name}…`);
   $('play').disabled = true;
   $('share').disabled = true;
@@ -121,7 +124,9 @@ $('file').addEventListener('change', async (e) => {
   state.analyzing = true;
   try {
     const bytes = await f.arrayBuffer();
+    if (!current()) return; // a later pick is being read or analysed
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
+    if (!current()) return;
     const beats = JSON.parse(r.beats);
     epochs.analysisChanged();
     // a level for the previous song may have come back meanwhile
@@ -135,8 +140,10 @@ $('file').addEventListener('change', async (e) => {
     state.analyzing = false;
     await generate();
   } catch (err) {
-    state.analyzing = false;
-    status(`That file could not be analysed: ${err.error || err}`);
+    if (current()) {
+      state.analyzing = false;
+      status(`That file could not be analysed: ${err.error || err}`);
+    }
   }
 });
 
@@ -487,6 +494,9 @@ $('tsfetch').addEventListener('click', async () => {
 // One tap test at a time: the button is off while it runs, and a press meanwhile is ignored.
 const calibrate = exclusive(
   async () => {
+    // The song and the game keys would play over the clicks and catch the taps, and the game
+    // keeps the offset it started with: the session ends first (SPEC-NOTES 57k).
+    endSession();
     const ctx = new AudioContext({ latencyHint: 'interactive' });
     try {
       await ctx.resume();

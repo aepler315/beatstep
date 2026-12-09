@@ -344,9 +344,12 @@ impl Player {
     }
 }
 
+/// The most ticks one run plays: four hours, the simulation budget (12 sec 5, SPEC-NOTES 57m).
+pub const MAX_PLAY_TICKS: u64 = 4 * 3600 * mpe_core::TICK_HZ as u64;
+
 /// Plays `events` (`[tick, sub_tick_us, buttons]`, in play order) on `level`. Stops at the
 /// goal, after `play_ticks` ticks if given, else 30 s of song time after the last event and
-/// the last landing.
+/// the last landing; never after more than `MAX_PLAY_TICKS`.
 #[allow(clippy::too_many_arguments)]
 pub fn play(
     level: &Level,
@@ -363,7 +366,7 @@ pub fn play(
     let mut out = Vec::new();
     let mut trace = Vec::new();
     let mut ptr = 0usize;
-    let limit = play_ticks.unwrap_or(4 * 3600 * mpe_core::TICK_HZ as u64);
+    let limit = play_ticks.map_or(MAX_PLAY_TICKS, |n| n.min(MAX_PLAY_TICKS));
     let level_end = level.actions.iter().map(|a| a.land_tick).max().unwrap_or(level.start_tick);
     let tail = 30 * mpe_core::TICK_HZ;
     while pl.play_ticks < limit {
