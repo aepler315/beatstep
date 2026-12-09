@@ -197,12 +197,28 @@ if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Ma
   const wav = readFileSync(songPath);
   const a = await analyze(wav);
   assert.equal(a.ok, true, a.error);
+  // The decoded audio stays in the worker: the page reads 20 s pieces of it as it plays
+  // (13 sec 2, SPEC-NOTES 57l).
+  assert.equal(a.pcm, undefined, 'the analysis does not copy the whole song to the page');
+  const read = async (from, n, rev = a.rev) => {
+    await globalThis.self.onmessage({ data: { type: 'pcm', from, n, rev, id: ++id } });
+    return posted.at(-1);
+  };
+  const piece = await read(1000, 500);
+  assert.equal(piece.ok, true, piece.error);
+  assert.equal(piece.pcm.length, a.channels);
+  assert.deepEqual(piece.pcm[0], track.channel(0, 1000, 500));
+  assert.equal((await read(a.frames - 10, 500)).pcm[0].length, 10, 'cut short at the end');
+  assert.equal((await read(0, 31 * a.rate)).ok, false, 'a read is at most 30 s');
+  assert.equal((await read(-5, 10)).ok, false);
   const bad = await analyze(new TextEncoder().encode('this is not audio at all, not even close'));
   assert.equal(bad.ok, false, 'an undecodable file is an error');
   for (let i = 0; i < 2; i++) {
     const b = await analyze(wav);
     assert.equal(b.ok, true, `a good file loads after a bad one: ${b.error}`);
     assert.equal(b.beats, a.beats);
+    assert.equal((await read(0, 10, b.rev - 1)).ok, false, 'a read planned against an earlier song is refused');
+    assert.equal((await read(0, 10, b.rev)).ok, true);
   }
   console.log(`worker: bad file reported (${bad.error}); the next files load`);
 }

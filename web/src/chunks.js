@@ -6,6 +6,12 @@
 
 /** Frames per playback chunk: 20 s. */
 export const CHUNK_SECONDS = 20;
+/**
+ * The most frames one read of the song's audio may ask the worker for: 30 s. The decoded audio
+ * stays in the worker; the page only ever holds the pieces it is about to play (13 sec 2,
+ * SPEC-NOTES 57l).
+ */
+export const MAX_READ_SECONDS = 30;
 /** Crossfade at a loop seam: 50 ms. */
 export const CROSSFADE_US = 50_000;
 
