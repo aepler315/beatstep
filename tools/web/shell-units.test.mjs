@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, exclusive } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -343,6 +343,146 @@ await check('tileset imports and the tap test wait for the engine to start', asy
   // a failed boot reaches the handler's catch instead of the engine
   const failed = afterBoot(() => Promise.reject(new Error('no wasm')), tilesetCheck);
   await assert.rejects(failed(new Uint8Array(1)), /no wasm/);
+});
+
+await check('a second tap test press while one runs is ignored', async () => {
+  let runs = 0;
+  let finish;
+  const states = [];
+  const test = exclusive(
+    () => {
+      runs++;
+      return new Promise((r) => (finish = r));
+    },
+    (b) => states.push(b),
+  );
+  const first = test();
+  assert.equal(await test(), undefined, 'the press during the test does nothing');
+  assert.equal(await test(), undefined);
+  assert.equal(runs, 1);
+  assert.deepEqual(states, [true], 'the button is off while it runs');
+  finish({ offset_us: 1 });
+  assert.deepEqual(await first, { offset_us: 1 });
+  assert.deepEqual(states, [true, false]);
+  // after it ends, a press runs a new test; a failed run frees the button too
+  const again = exclusive(async () => {
+    runs++;
+    throw new Error('no audio');
+  });
+  await assert.rejects(again(), /no audio/);
+  await assert.rejects(again(), /no audio/);
+  assert.equal(runs, 3);
+});
+
+await check('the song is read from the worker a chunk at a time, ahead of where it plays (13 sec 2)', async () => {
+  // A ten-minute stereo song whose audio stays with its owner: every read is recorded.
+  const rate = 44100;
+  const frames = 600 * rate;
+  const reads = [];
+  const waiting = [];
+  const source = {
+    rate,
+    channels: 2,
+    frames,
+    read(from, n) {
+      reads.push({ from, n });
+      return new Promise((resolve) => waiting.push(() => resolve([new Float32Array(n), new Float32Array(n)])));
+    },
+  };
+  const deliver = async () => {
+    while (waiting.length) waiting.shift()();
+    await settle();
+  };
+  const started = [];
+  const ctx = {
+    currentTime: 0,
+    sampleRate: rate,
+    destination: {},
+    createGain: () => ({ connect() {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {} } }),
+    createBuffer: (c, n) => ({ length: n, copyToChannel() {} }),
+    createBufferSource() {
+      const src = {
+        playbackRate: { value: 1 },
+        connect() {},
+        start(when, offset, dur) {
+          started.push({ when, offset, dur });
+        },
+        stop() {},
+      };
+      return src;
+    },
+  };
+  const player = new Player(ctx, source);
+  // Before play: only what the first seconds need is read, and play starts with it in place.
+  const prep = player.prepare(0);
+  assert.deepEqual(reads, [{ from: 0, n: 20 * rate }]);
+  await deliver();
+  await prep;
+  player.start(0, 0.1);
+  assert.ok(started.length > 0, 'the start plays at once');
+  assert.equal(started[0].offset, 0);
+  // Play through the song: no read is longer than a chunk, and the page holds a few at most.
+  let held = 0;
+  for (let t = 0; t < 600; t += 0.25) {
+    ctx.currentTime = t;
+    player.pump();
+    held = Math.max(held, player.chunks.size + player.loading.size);
+    await deliver();
+  }
+  assert.ok(reads.every((r) => r.n <= 20 * rate), 'each read is one 20 s chunk');
+  assert.equal(new Set(reads.map((r) => r.from)).size, reads.length, 'each chunk is read once');
+  assert.equal(reads.length, 30, 'the whole song is read once, in order');
+  assert.ok(held <= 3, `${held} chunks held at once`);
+  // Every frame is scheduled once, back to back.
+  let at = 0;
+  for (const s of started) {
+    assert.ok(Math.abs(s.when - (0.1 + at / rate)) < 1e-6, `a gap or overlap at ${at}`);
+    at += Math.round(s.dur * rate);
+  }
+  assert.equal(at, frames);
+});
+
+await check('a chunk that arrives late plays from where the song is by then', async () => {
+  const rate = 1000;
+  const waiting = [];
+  const source = {
+    rate,
+    channels: 1,
+    frames: 60 * rate,
+    read: (from, n) => new Promise((resolve) => waiting.push(() => resolve([new Float32Array(n)]))),
+  };
+  const started = [];
+  const ctx = {
+    currentTime: 0,
+    sampleRate: rate,
+    destination: {},
+    createGain: () => ({ connect() {}, gain: {} }),
+    createBuffer: () => ({ copyToChannel() {} }),
+    createBufferSource: () => ({
+      playbackRate: { value: 1 },
+      connect() {},
+      start(when, offset, dur) {
+        started.push({ when, offset, dur });
+      },
+    }),
+  };
+  const player = new Player(ctx, source);
+  const errors = [];
+  player.onError = (e) => errors.push(e);
+  player.start(5_000_000, 0); // song 5 s at context time 0, nothing read yet
+  assert.equal(started.length, 0, 'nothing plays before its chunk is here');
+  ctx.currentTime = 0.25;
+  waiting.shift()();
+  await settle();
+  assert.deepEqual(started[0], { when: 0.25, offset: 5.25, dur: 1.5 }, 'it starts 250 ms in, at the song time of now, and runs 1.5 s ahead');
+  // a read that fails is reported and not asked for again
+  const failing = new Player(ctx, { ...source, read: () => Promise.reject(new Error('gone')) });
+  failing.onError = (e) => errors.push(e.message);
+  failing.start(0, 0);
+  await settle();
+  failing.pump();
+  await settle();
+  assert.deepEqual(errors, ['gone']);
 });
 
 console.log(`shell units: ${checks} checks passed`);

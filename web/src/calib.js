@@ -28,7 +28,11 @@ export function runTapTest(ctx, onTap = () => {}) {
     const lat = outputLatencyUs(ctx);
     const taps = [];
     const tap = (e) => {
-      if (e.type === 'keydown' && (e.repeat || e.code === 'Escape')) return;
+      if (e.type === 'keydown' && e.code === 'Escape') return;
+      // A tap is only a tap: Space or Enter on a focused button (Tap test itself) would press it
+      // again and start a second test (SPEC-NOTES 57k).
+      if (e.type === 'keydown') e.preventDefault();
+      if (e.type === 'keydown' && e.repeat) return;
       taps.push(Math.round(ctxUsAt(ctx, e.timeStamp, lat) - lat));
       onTap(taps.length);
     };
