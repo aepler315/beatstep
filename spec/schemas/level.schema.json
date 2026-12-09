@@ -279,6 +279,18 @@
           "intensity": {
             "$ref": "common.schema.json#/$defs/permille"
           },
+          "function": {
+            "description": "The section's function guess, which tileset zones may name (11 sec 6)",
+            "enum": [
+              "intro",
+              "verse",
+              "chorus",
+              "bridge",
+              "breakdown",
+              "solo",
+              "outro"
+            ]
+          },
           "free_play": {
             "type": "boolean"
           }

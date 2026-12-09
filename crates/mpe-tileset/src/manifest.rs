@@ -335,16 +335,51 @@ pub fn json_depth(bytes: &[u8]) -> usize {
     max
 }
 
+/// The most diagnostics one package load keeps; past it one `TS_TOO_MANY_DIAGNOSTICS` says how
+/// many more were dropped (11 sec 8, SPEC-NOTES 45l).
+pub const MAX_DIAGNOSTICS: usize = 1000;
+/// The most characters a diagnostic's path or message keeps; longer ones end in "…".
+pub const MAX_DIAGNOSTIC_TEXT: usize = 200;
+
 struct Ctx {
     diags: Diagnostics,
+    dropped: usize,
+}
+
+/// `s` cut to `MAX_DIAGNOSTIC_TEXT` characters.
+fn clip(s: String) -> String {
+    match s.char_indices().nth(MAX_DIAGNOSTIC_TEXT) {
+        None => s,
+        Some((i, _)) => format!("{}…", &s[..i]),
+    }
 }
 
 impl Ctx {
+    /// Keeps `d`, its path and message clipped, while under `MAX_DIAGNOSTICS`. A manifest under
+    /// `MAX_MANIFEST` can still name a long key in a great many warnings, each of which used to
+    /// copy it whole.
+    fn push(&mut self, d: Diag) {
+        if self.diags.len() >= MAX_DIAGNOSTICS {
+            self.dropped += 1;
+            return;
+        }
+        self.diags.push(Diag { path: clip(d.path), message: clip(d.message), ..d });
+    }
     fn warn(&mut self, code: &str, path: impl Into<String>, msg: impl Into<String>) {
-        self.diags.push(Diag::warning(code, msg).at(path));
+        self.push(Diag::warning(code, msg).at(path));
     }
     fn info(&mut self, code: &str, path: impl Into<String>, msg: impl Into<String>) {
-        self.diags.push(Diag::info(code, msg).at(path));
+        self.push(Diag::info(code, msg).at(path));
+    }
+    /// The diagnostics kept, and a note of how many were dropped.
+    fn finish(mut self) -> Diagnostics {
+        if self.dropped > 0 {
+            self.diags.push(Diag::warning(
+                "TS_TOO_MANY_DIAGNOSTICS",
+                format!("{} more diagnostics were dropped (limit {MAX_DIAGNOSTICS})", self.dropped),
+            ));
+        }
+        self.diags
     }
     fn unknown(&mut self, obj: &Map<String, Value>, known: &[&str], path: &str) {
         for k in obj.keys() {
@@ -461,7 +496,7 @@ fn physics(c: &mut Ctx, v: Option<&Value>) -> PhysicsProfile {
         if failed && d.level == mpe_core::Level3::Error {
             c.warn(&code, path, msg);
         } else {
-            c.diags.push(Diag { path, ..d });
+            c.push(Diag { path, ..d });
         }
     }
     match out.value {
@@ -537,7 +572,10 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
         Ok(a) => a,
         Err(d) => return Outcome::fail(vec![d]),
     };
-    let mut c = Ctx { diags: ar.warnings.clone() };
+    let mut c = Ctx { diags: Vec::new(), dropped: 0 };
+    for d in ar.warnings.iter().cloned() {
+        c.push(d);
+    }
     let Some(mbytes) = ar.entries.get("tileset.json") else {
         return Outcome::fail(vec![Diag::error("TS_NO_MANIFEST", "tileset.json is missing")]);
     };
@@ -1028,7 +1066,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
         package_sha256,
         texts,
     };
-    Outcome::ok(ts, c.diags)
+    Outcome::ok(ts, c.finish())
 }
 
 /// Loads a package fetched from a link that came with a hash (11 sec 10). A mismatch is a
