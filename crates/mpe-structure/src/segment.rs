@@ -185,48 +185,114 @@ pub fn sigma_matrix(spans: &[(usize, usize)], v: &[[f64; DIM]]) -> Vec<Vec<f64>>
     out
 }
 
+/// One σ in fixed point: `2^-32` steps, so cluster sums add exactly in any order.
+const SIG_ONE: f64 = 4_294_967_296.0;
+
+/// A merge candidate: the σ sum over the pair's sections, how many section pairs that is, and
+/// the two clusters by their first section (`a < b`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Pair {
+    sum: i64,
+    pairs: u64,
+    a: u32,
+    b: u32,
+}
+
+impl Ord for Pair {
+    /// Higher mean first; equal means in order of `(a, b)`, smallest first.
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        let l = self.sum as i128 * o.pairs as i128;
+        let r = o.sum as i128 * self.pairs as i128;
+        l.cmp(&r).then_with(|| (o.a, o.b).cmp(&(self.a, self.b)))
+    }
+}
+
+impl PartialOrd for Pair {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
 /// Average-linkage clustering with threshold θ; ties merge the pair with the smallest first
 /// index. Returns a cluster id per section, numbered by first appearance.
+///
+/// The σ sums between clusters are kept and updated on each merge, and the candidates wait in
+/// a heap, so the whole run is quadratic in sections (times a log) rather than cubic. Sums are
+/// kept in fixed point so that they do not depend on the order of merges.
 pub fn cluster(sig: &[Vec<f64>], theta: f64) -> Vec<usize> {
     let n = sig.len();
-    let mut clusters: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
-    loop {
-        let mut best: Option<(f64, usize, usize)> = None;
-        for a in 0..clusters.len() {
-            for b in a + 1..clusters.len() {
-                let mut t = 0.0;
-                for &i in &clusters[a] {
-                    for &j in &clusters[b] {
-                        t += sig[i][j];
-                    }
-                }
-                let avg = t / (clusters[a].len() * clusters[b].len()) as f64;
-                let better = match best {
-                    None => true,
-                    Some((bv, _, _)) => avg > bv,
-                };
-                if better {
-                    best = Some((avg, a, b));
-                }
+    let q = |x: f64| (x * SIG_ONE).round() as i64;
+    // sum[a * n + b]: σ sum between the clusters whose first sections are a and b.
+    let mut sum: Vec<i64> = vec![0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                sum[i * n + j] = q(sig[i][j]);
             }
         }
-        match best {
-            Some((v, a, b)) if v >= theta => {
-                let mut moved = clusters.remove(b);
-                clusters[a].append(&mut moved);
-                clusters[a].sort();
+    }
+    let mut size = vec![1u64; n];
+    let mut alive = vec![true; n];
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut first = Vec::new();
+    for a in 0..n {
+        for b in a + 1..n {
+            let s = sum[a * n + b];
+            if s as f64 / SIG_ONE >= theta {
+                first.push(Pair { sum: s, pairs: 1, a: a as u32, b: b as u32 });
             }
-            _ => break,
         }
     }
-    clusters.sort_by_key(|c| c[0]);
-    let mut out = vec![0usize; n];
-    for (ci, c) in clusters.iter().enumerate() {
-        for &i in c {
-            out[i] = ci;
+    // Every live cluster pair at or above θ has exactly one current entry in the heap; `live`
+    // counts them, so the loop ends without draining the stale entries left behind.
+    let mut live = first.len();
+    let mut heap = std::collections::BinaryHeap::from(first);
+    let at_theta = |sum: i64, pairs: u64| sum as f64 / pairs as f64 / SIG_ONE >= theta;
+    while live > 0 {
+        let Some(p) = heap.pop() else { break };
+        let (a, b) = (p.a as usize, p.b as usize);
+        // Stale: a side was merged away, or grew since this entry was pushed.
+        if !alive[a] || !alive[b] || p.pairs != size[a] * size[b] {
+            continue;
         }
+        live -= 1;
+        alive[b] = false;
+        parent[b] = a;
+        for c in 0..n {
+            if !alive[c] || c == a {
+                continue;
+            }
+            // The entries for (a, c) and (b, c) go stale.
+            let (sa, sb) = (sum[a * n + c], sum[b * n + c]);
+            live -= at_theta(sa, size[a] * size[c]) as usize + at_theta(sb, size[b] * size[c]) as usize;
+            let s = sa + sb;
+            sum[a * n + c] = s;
+            sum[c * n + a] = s;
+            let pairs = (size[a] + size[b]) * size[c];
+            if at_theta(s, pairs) {
+                let (lo, hi) = if a < c { (a, c) } else { (c, a) };
+                heap.push(Pair { sum: s, pairs, a: lo as u32, b: hi as u32 });
+                live += 1;
+            }
+        }
+        size[a] += size[b];
     }
-    out
+    // Every section's root is the first section of its cluster; number roots in order.
+    let mut id = vec![usize::MAX; n];
+    let mut next = 0;
+    (0..n)
+        .map(|i| {
+            let mut r = i;
+            while parent[r] != r {
+                r = parent[r];
+            }
+            if id[r] == usize::MAX {
+                id[r] = next;
+                next += 1;
+            }
+            id[r]
+        })
+        .collect()
 }
 
 /// 06 sec 5.3. `labels` are cluster ids, `phrases` the phrase counts, `intensity` permille.
