@@ -239,3 +239,57 @@ fn generator_takes_the_analyzed_structure() {
         }
     }
 }
+
+/// More distinct sections than the 702 labels: the extra ones share the label of the most
+/// similar kept section, the artifact passes its invariants, and a warning says so
+/// (SPEC-NOTES 68c). Past `ZZ` the labels used to repeat with new indices and fail the check.
+#[test]
+fn more_clusters_than_labels_share_labels_instead_of_failing() {
+    use mpe_core::Diagnostics;
+    use mpe_structure::{assemble, Model, MAX_LABELS};
+    let n = 800;
+    let beats: Vec<i64> = (0..4 * n as i64).map(|b| b * 11025).collect();
+    let beats_art = json!({"beats": beats, "beat_intensity": vec![500; 4 * n], "free_regions": []});
+    // Section n_i is most like section (i - 702): its σ to that section is the highest.
+    let sigma: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    if i == j {
+                        1.0
+                    } else if i >= MAX_LABELS && j == i - MAX_LABELS {
+                        0.9
+                    } else {
+                        0.1
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let m = Model {
+        bars: (0..n).map(|b| (4 * b, 4)).collect(),
+        phrases: (0..n).map(|p| (p, 1)).collect(),
+        sections: (0..n).map(|i| (i, 1, i, None)).collect(),
+        evidence: vec![0.0; n],
+        sigma,
+        bar_vectors: vec![],
+    };
+    let mut diags = Diagnostics::new();
+    let art = assemble(&m, &beats_art, 4 * n as i64 * 11025, &mut diags);
+    check(&art).unwrap();
+    let secs = art["sections"].as_array().unwrap();
+    assert_eq!(secs.len(), n);
+    let max_index = secs.iter().map(|s| s["label_index"].as_u64().unwrap()).max().unwrap();
+    assert_eq!(max_index as usize, MAX_LABELS - 1);
+    assert_eq!(secs[701]["label"], json!("ZZ"));
+    assert_eq!(secs[702]["label"], secs[0]["label"], "section 702 joins section 0, its closest");
+    assert_eq!(secs[799]["label"], secs[97]["label"]);
+    let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"STR_TOO_MANY_LABELS"), "{codes:?}");
+    // Without σ the extra sections join the last label.
+    let m2 = Model { sigma: vec![], ..m };
+    let mut diags = Diagnostics::new();
+    let art = assemble(&m2, &beats_art, 4 * n as i64 * 11025, &mut diags);
+    check(&art).unwrap();
+    assert_eq!(art["sections"][750]["label"], json!("ZZ"));
+}
