@@ -18,6 +18,21 @@ export const PREFETCH_S = 10;
  *   channel?: (ch: number, from: number, n: number) => Float32Array }} PcmSource
  */
 
+/**
+ * The loop tail from frames `[end - before, end + after)`: the `after` frames past the loop end,
+ * then the frames before them mirrored back from the last one, `before + after` in all.
+ */
+export function tailFrames(chs, before, after) {
+  if (!before) return chs;
+  const n = before + after;
+  return chs.map((src) => {
+    const out = new Float32Array(n);
+    out.set(src.subarray(before, n), 0);
+    for (let j = 0; j < before; j++) out[after + j] = src[n - 1 - j] ?? 0;
+    return out;
+  });
+}
+
 export class Player {
   /**
    * @param {AudioContext} ctx
@@ -57,9 +72,21 @@ export class Player {
     const r = this.pcm.rate;
     this.loop = { startFrame: usToFrame(startUs, r), endFrame: Math.min(usToFrame(endUs, r), this.pcm.frames) };
     this.tail = null;
-    const from = this.loop.endFrame;
-    const n = Math.min(Math.round((CROSSFADE_US / 1e6) * r), this.pcm.frames - from);
-    this.tailLoad = n > 0 ? this.settle(this.read(from, n), (chs) => (this.tail = this.buffer(chs, n))) : null;
+    // The outgoing side of the seam: the 50 ms after the loop end. A loop that ends at or near
+    // the end of the track has fewer frames after it, so the rest is the audio before the end
+    // played backwards, which meets the last frame without a jump and fades out like the song
+    // would (13 sec 5, SPEC-NOTES 57p). Without it the pass ended at full volume while the head
+    // faded in from silence.
+    const end = this.loop.endFrame;
+    const want = Math.round((CROSSFADE_US / 1e6) * r);
+    const after = Math.max(0, Math.min(want, this.pcm.frames - end));
+    const before = Math.min(want - after, end);
+    const n = after + before;
+    if (n <= 0) {
+      this.tailLoad = null;
+      return;
+    }
+    this.tailLoad = this.settle(this.read(end - before, n), (chs) => (this.tail = this.buffer(tailFrames(chs, before, after), n)));
   }
 
   /** Runs `use` on what `got` gives, now or when it arrives; failures go to onError. */
