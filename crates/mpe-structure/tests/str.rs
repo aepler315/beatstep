@@ -293,3 +293,66 @@ fn more_clusters_than_labels_share_labels_instead_of_failing() {
     check(&art).unwrap();
     assert_eq!(art["sections"][750]["label"], json!("ZZ"));
 }
+
+/// `label_similarity` is the mean σ over each label pair's sections, summed in one pass
+/// (SPEC-NOTES 68d): the same values as a scan per label pair, and quick for many labels
+/// where that scan took seconds.
+#[test]
+fn label_similarity_is_the_mean_over_each_label_pair_and_quick_for_many_labels() {
+    use mpe_core::{quantize::quantize_permille, Diagnostics};
+    use mpe_structure::{assemble, Model};
+    let model = |n: usize, labels: usize| {
+        let mut x = 99u64;
+        let sigma: Vec<Vec<f64>> = (0..n)
+            .map(|_| {
+                (0..n)
+                    .map(|_| {
+                        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        (x >> 11) as f64 / (1u64 << 53) as f64
+                    })
+                    .collect()
+            })
+            .collect();
+        Model {
+            bars: (0..n).map(|b| (4 * b, 4)).collect(),
+            phrases: (0..n).map(|p| (p, 1)).collect(),
+            sections: (0..n).map(|i| (i, 1, i % labels, None)).collect(),
+            evidence: vec![0.0; n],
+            sigma,
+            bar_vectors: vec![],
+        }
+    };
+    let beats_art = |n: usize| {
+        let beats: Vec<i64> = (0..4 * n as i64).map(|b| b * 11025).collect();
+        json!({"beats": beats, "beat_intensity": vec![500; 4 * n], "free_regions": []})
+    };
+    // Against the mean taken label pair by label pair.
+    let (n, l) = (60, 7);
+    let m = model(n, l);
+    let art = assemble(&m, &beats_art(n), 4 * n as i64 * 11025, &mut Diagnostics::new());
+    let mut d = Diagnostics::new();
+    for a in 0..l {
+        for b in 0..l {
+            let (mut t, mut c) = (0.0, 0);
+            for i in 0..n {
+                for j in 0..n {
+                    if i % l == a && j % l == b {
+                        t += m.sigma[i][j];
+                        c += 1;
+                    }
+                }
+            }
+            let want = quantize_permille((t / c as f64) as f32, 0.0, 1.0, &mut d);
+            assert_eq!(art["label_similarity"][a][b], json!(want), "labels {a}, {b}");
+        }
+    }
+    // 3 000 sections in 702 labels: seconds of label-pair scans before, even optimised.
+    let (n, l) = (3000, 702);
+    let m = model(n, l);
+    let t = std::time::Instant::now();
+    let art = assemble(&m, &beats_art(n), 4 * n as i64 * 11025, &mut Diagnostics::new());
+    let took = t.elapsed();
+    check(&art).unwrap();
+    assert_eq!(art["label_similarity"].as_array().unwrap().len(), l);
+    assert!(took.as_millis() < 1000, "assembling took {took:?}");
+}

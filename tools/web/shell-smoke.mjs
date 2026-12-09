@@ -99,6 +99,27 @@ assert.ok(JSON.parse(game.replay()).events.length >= 1);
 assert.equal(JSON.parse(game.replay()).late_events, undefined, 'the held state is not a late event');
 if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Math.max(0, endUs - 8_000_000), end_us: endUs }, 'the replay carries the loop');
 
+// The beat cue's grid (12 sec 6): each section's judging grid, from the level's own actions up.
+{
+  let finer = 0;
+  for (let d = 1; d <= 5; d++) {
+    const lv = JSON.parse(generate_level(beats, structure, ts, d, 0));
+    if (!lv.level) continue;
+    const g = new Game(JSON.stringify(lv.level), beats, JSON.stringify(lv.physics), '{}', 20_000);
+    for (const a of lv.level.actions) {
+      if (a.subdivision) assert.ok(g.grid_div(a.section) >= a.subdivision, `difficulty ${d} section ${a.section}`);
+    }
+    for (let sec = 0; sec < lv.level.zones.length; sec++) {
+      assert.ok([1, 2, 4].includes(g.grid_div(sec)));
+      if (g.grid_div(sec) > 1) finer++;
+    }
+    assert.equal(g.grid_div(1_000_000), 1, 'a section past the level has the beat grid');
+    g.free();
+  }
+  assert.ok(finer > 0, 'the harder difficulties judge some section on half beats');
+  console.log(`cue grid: ${finer} sections judged on half or quarter beats`);
+}
+
 // A stall long enough for a resync, with right held and no jumps: the player dies while the
 // simulation catches up. The death goes through the fade and respawn (13 sec 3.2, 4) instead
 // of the timeline restarting while the session waits for a respawn forever.
