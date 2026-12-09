@@ -64,6 +64,28 @@ fn ticks(n: i64, what: &str, span: bool) -> Result<i64, String> {
     }
 }
 
+/// The farthest tile coordinate an imported level may name. Tile coordinates are multiplied by
+/// `U` (2^16) to make positions, so past this `goal.tx * U` overflowed (SPEC-NOTES 57n).
+pub const MAX_LEVEL_TILE: i64 = 1 << 31;
+
+/// `n` when it is a tile coordinate within `±MAX_LEVEL_TILE`.
+fn tile(n: i64, what: &str) -> Result<i64, String> {
+    if (-MAX_LEVEL_TILE..=MAX_LEVEL_TILE).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("level: {what} {n} is out of range"))
+    }
+}
+
+/// `n` when it is a position (in `U` units) within `±MAX_LEVEL_TILE` tiles.
+fn position(n: i64, what: &str) -> Result<i64, String> {
+    if (-MAX_LEVEL_TILE * U..=MAX_LEVEL_TILE * U).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("level: {what} {n} is out of range"))
+    }
+}
+
 impl Level {
     pub fn from_json(v: &Value) -> Result<Level, String> {
         let g = &v["grid"];
@@ -156,14 +178,19 @@ impl Level {
             .map(|c| {
                 let sample = int(c, "sample")?;
                 let tick = ticks(sample_to_tick(sample), "checkpoint sample", false)?;
-                Ok(Checkpoint { tx: int(c, "tx")?, ty: int(c, "ty")?, sample, tick })
+                Ok(Checkpoint {
+                    tx: tile(int(c, "tx")?, "checkpoint tx")?,
+                    ty: tile(int(c, "ty")?, "checkpoint ty")?,
+                    sample,
+                    tick,
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Level {
             level_key: v["level_key"].as_str().unwrap_or("").to_string(),
             grid,
-            spawn: (int(&v["spawn"], "x")?, int(&v["spawn"], "y")?),
-            goal: (int(&v["goal"], "tx")?, int(&v["goal"], "ty")?),
+            spawn: (position(int(&v["spawn"], "x")?, "spawn x")?, position(int(&v["spawn"], "y")?, "spawn y")?),
+            goal: (tile(int(&v["goal"], "tx")?, "goal tx")?, tile(int(&v["goal"], "ty")?, "goal ty")?),
             start_tick: ticks(v["start_tick"].as_i64().unwrap_or(0), "start_tick", false)?,
             actions,
             checkpoints,
