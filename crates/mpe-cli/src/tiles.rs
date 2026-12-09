@@ -141,4 +141,53 @@ mod tests {
         assert!(cells[..6].iter().all(|&k| k == "ground"), "{cells:?}");
         assert_eq!(s["package_sha256"], json!(mpe_tileset::load(&pkg).value.unwrap().package_sha256));
     }
+
+    #[test]
+    fn zones_themed_by_function_guess_reach_generated_levels() {
+        // A tileset zone that names a function guess ("chorus") but no section letter: the
+        // generated level carries each section's guess, so skinning picks the zone for the
+        // chorus sections (11 sec 6, SPEC-NOTES 45m).
+        let fx = |n: &str| -> Value {
+            let p = format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"));
+            serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+        };
+        let (beats, structure) = (fx("beats_click_120"), fx("structure_ABABCB"));
+        let p = mpe_physics::PhysicsProfile::from_artifact(&fx("physics_default")).unwrap();
+        let pid = p.id();
+        let rules = mpe_gen::TileRules::default_for(&pid);
+        let params = mpe_gen::GenParams::with(2, 0);
+        let inp = mpe_gen::GenInput {
+            beats: &beats,
+            beats_id: "sha256:00",
+            structure: &structure,
+            structure_id: "sha256:01",
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+        };
+        let level = mpe_gen::generate(&inp).value.unwrap().level;
+        let m = json!({"schema": "mpe.tileset/1", "id": "hooks", "name": "Hooks", "license": "CC0-1.0",
+                       "tile_px": 16, "atlases": [{"file": "a.png"}],
+                       "tiles": [{"key": "ground", "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16]}],
+                       "zones": {"hook": {"labels": ["chorus"], "tint": "gold"}}});
+        let png = encode(&Image { width: 16, height: 16, rgba: vec![200; 16 * 16 * 4] });
+        let mj = serde_json::to_vec(&m).unwrap();
+        let ts =
+            mpe_tileset::load(&mpe_tileset::zip::write(&[("tileset.json", &mj), ("a.png", &png)], true)).value.unwrap();
+        let s = mpe_tileset::skin(&level, &ts).value.unwrap();
+        let guesses: Vec<&str> =
+            structure["sections"].as_array().unwrap().iter().map(|x| x["function_guess"].as_str().unwrap()).collect();
+        let zones = s["zones"].as_array().unwrap();
+        assert!(guesses.contains(&"chorus") && guesses.contains(&"verse"));
+        assert_eq!(zones.len(), level["zones"].as_array().unwrap().len());
+        for (z, lz) in zones.iter().zip(level["zones"].as_array().unwrap()) {
+            let guess = guesses[lz["section"].as_u64().unwrap() as usize];
+            assert_eq!(lz["function"], json!(guess), "the level zone carries its section's guess");
+            let want = if guess == "chorus" { json!("hook") } else { Value::Null };
+            assert_eq!(z["zone"], want, "section {} ({guess})", lz["section"]);
+        }
+    }
 }
