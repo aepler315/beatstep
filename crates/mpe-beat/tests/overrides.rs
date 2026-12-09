@@ -239,3 +239,23 @@ fn beat09_samples_near_the_i64_limits_do_not_overflow() {
     let out = apply(&art, &json!({ "schema": "mpe.override/1", "ops": ops }));
     assert!(out.value.is_some());
 }
+
+#[test]
+fn beat09_downbeats_that_name_no_beat_are_dropped_before_the_ops() {
+    // A negative first downbeat: set_meter counted up from it to the beat count, pushing about
+    // 3·10^11 indices before anything dropped them.
+    let mut art = fixture();
+    art["downbeats"] = json!([-1_000_000_000_000i64, 0, 4, 99, 4]);
+    let ovr = json!({ "schema": "mpe.override/1", "ops": [{ "op": "set_meter", "meter": 3, "from_bar": 0 }] });
+    let out = apply(&art, &ovr).value.unwrap();
+    assert_eq!(out["downbeats"], json!([0, 3, 6]));
+    // the remaps in tempo_double and tempo_halve index by downbeat too
+    for op in ["tempo_double", "tempo_halve"] {
+        let mut art = fixture();
+        art["downbeats"] = json!([-5, 2, 1i64 << 40]);
+        let ovr = json!({ "schema": "mpe.override/1", "ops": [{ "op": op }] });
+        let out = apply(&art, &ovr).value.unwrap();
+        let n = out["beats"].as_array().unwrap().len() as i64;
+        assert!(out["downbeats"].as_array().unwrap().iter().all(|d| (0..n).contains(&d.as_i64().unwrap())), "{op}");
+    }
+}
