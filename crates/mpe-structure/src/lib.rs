@@ -360,18 +360,20 @@ pub fn assemble(m: &Model, beats_art: &Value, total: i64, diags: &mut Diagnostic
     let nl = order.len();
     let mut ls = vec![vec![0u16; nl]; nl];
     if m.sigma.len() == m.sections.len() {
+        // One pass over the section pairs, summing into each label pair's bucket in the same
+        // (i, j) order as a scan per label pair, so the means are bit for bit the same; a scan
+        // per label pair was O(labels² sections²) (SPEC-NOTES 68d).
+        let mut sum = vec![0.0f64; nl * nl];
+        let mut count = vec![0usize; nl * nl];
+        for (i, &a) in labels.iter().enumerate() {
+            for (j, &b) in labels.iter().enumerate() {
+                sum[a * nl + b] += m.sigma[i][j];
+                count[a * nl + b] += 1;
+            }
+        }
         for (a, row) in ls.iter_mut().enumerate() {
             for (b, cell) in row.iter_mut().enumerate() {
-                let mut t = 0.0;
-                let mut c = 0;
-                for i in 0..labels.len() {
-                    for j in 0..labels.len() {
-                        if labels[i] == a && labels[j] == b {
-                            t += m.sigma[i][j];
-                            c += 1;
-                        }
-                    }
-                }
+                let (t, c) = (sum[a * nl + b], count[a * nl + b]);
                 *cell = quantize::quantize_permille((t / c.max(1) as f64) as f32, 0.0, 1.0, diags);
             }
         }
