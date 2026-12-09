@@ -133,3 +133,16 @@ export function exclusive(fn, busy = () => {}) {
     }
   };
 }
+
+/**
+ * Tracks which of a run of requests is the newest: each call starts one and returns a check
+ * that stays true until a later call. Used for song picks, so a slow read or analysis of an
+ * earlier file cannot replace a later one (SPEC-NOTES 57m).
+ */
+export function latest() {
+  let n = 0;
+  return () => {
+    const mine = ++n;
+    return () => mine === n;
+  };
+}

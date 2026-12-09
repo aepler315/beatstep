@@ -10,7 +10,7 @@ use mpe_score::score::{grade_for, Grade};
 use mpe_score::{
     play, score, score_replay, score_with_loop, Assists, Level, LoopMap, Replay, Run, RunEvent, ATTEMPT, JUMP, RIGHT,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn fixture(n: &str) -> Value {
     let p = format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"));
@@ -349,6 +349,23 @@ fn sco06c_oversized_imported_levels_are_refused() {
         level["checkpoints"][0]["sample"] = i64::MAX.into();
         assert!(Level::from_json(&level).err().unwrap().contains("checkpoint sample"));
     }
+    // Tile coordinates are multiplied into physics units: 2^47 overflowed `goal.tx * U` in
+    // `at_goal`, which the golden trace checks before its first step (SPEC-NOTES 57n).
+    let mut bad =
+        vec![("/goal/tx", 1i64 << 47), ("/goal/ty", i64::MIN), ("/spawn/x", i64::MAX), ("/spawn/y", -(1i64 << 62))];
+    if f.level["checkpoints"].as_array().is_some_and(|c| !c.is_empty()) {
+        bad.push(("/checkpoints/0/tx", 1i64 << 47));
+        bad.push(("/checkpoints/0/ty", i64::MAX));
+    }
+    for (path, n) in bad {
+        let mut level = f.level.clone();
+        *level.pointer_mut(path).unwrap() = n.into();
+        let e = Level::from_json(&level).err().unwrap_or_else(|| panic!("{path} {n} was accepted"));
+        assert!(e.contains("out of range"), "{path} {n}: {e}");
+    }
+    let mut level = f.level.clone();
+    level["goal"]["tx"] = mpe_score::level::MAX_LEVEL_TILE.into();
+    assert!(Level::from_json(&level).is_ok());
     assert!(Level::from_json(&f.level).is_ok());
 }
 
@@ -419,6 +436,18 @@ fn sco10_replay_size_and_round_trip() {
     let back = Replay::from_json(&r.to_json()).unwrap();
     assert_eq!(back, r);
     assert_eq!(events_from_bytes(&events_to_bytes(&r.events)).unwrap(), r.events);
+    // A replay may not ask to be played for longer than the four-hour budget: with no events
+    // the player stands at spawn and the run would play every tick it names (SPEC-NOTES 57m).
+    for n in [json!(mpe_score::play::MAX_PLAY_TICKS + 1), json!(u64::MAX), json!(-1), json!(1.5), json!("9")] {
+        let mut v = r.to_json();
+        v["play_ticks"] = n.clone();
+        assert!(Replay::from_json(&v).is_err(), "play_ticks {n} was accepted");
+    }
+    let mut v = r.to_json();
+    v["play_ticks"] = json!(mpe_score::play::MAX_PLAY_TICKS);
+    assert_eq!(Replay::from_json(&v).unwrap().play_ticks, Some(mpe_score::play::MAX_PLAY_TICKS));
+    v["play_ticks"] = Value::Null;
+    assert_eq!(Replay::from_json(&v).unwrap().play_ticks, None);
     // Garbage is rejected, never a panic.
     assert!(events_from_bytes(&[0xff; 12]).is_err());
     assert!(events_from_bytes(&[5, 1]).is_err());

@@ -153,6 +153,9 @@ impl Song {
     }
 }
 
+/// The section functions a structure may guess (structure schema, `function_guess`).
+pub const FUNCTIONS: [&str; 7] = ["intro", "verse", "chorus", "bridge", "breakdown", "solo", "outro"];
+
 /// A section of the structure resolved to beats.
 #[derive(Debug, Clone)]
 pub struct Section {
@@ -161,6 +164,9 @@ pub struct Section {
     pub label_index: u32,
     pub repeat_index: u32,
     pub intensity: i64,
+    /// The structure's `function_guess` (intro, verse, chorus…), which tileset zones may name
+    /// beside the label (11 sec 6, SPEC-NOTES 45m).
+    pub function: Option<String>,
     pub free_play: bool,
     pub start_beat: usize,
     pub end_beat: usize,
@@ -262,6 +268,7 @@ pub fn sections(song: &Song, st: &Value) -> (Vec<Section>, Bars) {
             label_index: s["label_index"].as_u64().unwrap_or(0).min(1 << 20) as u32,
             repeat_index: s["repeat_index"].as_u64().unwrap_or(0).min(255) as u32,
             intensity: s["intensity"].as_i64().unwrap_or(500).clamp(0, 1000),
+            function: s["function_guess"].as_str().filter(|f| FUNCTIONS.contains(f)).map(String::from),
             free_play: s["free_play"].as_bool().unwrap_or(false),
             start_beat,
             end_beat: 0,
@@ -323,6 +330,7 @@ fn whole_song(song: &Song) -> Section {
         label_index: 0,
         repeat_index: 0,
         intensity: if n == 0 { 0 } else { song.intensity.iter().sum::<i64>() / n as i64 },
+        function: None,
         free_play: n == 0,
         start_beat: 0,
         end_beat: n,

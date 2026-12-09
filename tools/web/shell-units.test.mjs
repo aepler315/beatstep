@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, exclusive } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, exclusive, latest } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -483,6 +483,43 @@ await check('a chunk that arrives late plays from where the song is by then', as
   failing.pump();
   await settle();
   assert.deepEqual(errors, ['gone']);
+});
+
+await check('a song picked after another wins, whichever file reads first (13 sec 1)', async () => {
+  // The file handler's steps: read the file, analyse it, install it, each dropped once a later
+  // pick has started.
+  const pickSong = latest();
+  const installed = [];
+  const analysed = [];
+  const reads = {};
+  const pick = async (name) => {
+    const current = pickSong();
+    const bytes = await new Promise((r) => (reads[name] = r));
+    if (!current()) return;
+    analysed.push(name);
+    await settle();
+    if (!current()) return;
+    installed.push(name);
+  };
+  const a = pick('A');
+  const b = pick('B');
+  reads.B('b');
+  await settle();
+  reads.A('a'); // A's read finishes last
+  await Promise.all([a, b]);
+  await settle();
+  assert.deepEqual(analysed, ['B'], 'the earlier pick is not analysed once a later one started');
+  assert.deepEqual(installed, ['B']);
+  // A pick overtaken while its analysis is out is not installed either.
+  const c = pick('C');
+  reads.C('c');
+  await settle();
+  const d = pick('D');
+  await c;
+  reads.D('d');
+  await d;
+  await settle();
+  assert.deepEqual(installed, ['B', 'D']);
 });
 
 console.log(`shell units: ${checks} checks passed`);
