@@ -10,7 +10,7 @@ use mpe_score::score::{grade_for, Grade};
 use mpe_score::{
     play, score, score_replay, score_with_loop, Assists, Level, LoopMap, Replay, Run, RunEvent, ATTEMPT, JUMP, RIGHT,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn fixture(n: &str) -> Value {
     let p = format!("{}/../../corpus/fixtures/{n}.json", env!("CARGO_MANIFEST_DIR"));
@@ -419,6 +419,18 @@ fn sco10_replay_size_and_round_trip() {
     let back = Replay::from_json(&r.to_json()).unwrap();
     assert_eq!(back, r);
     assert_eq!(events_from_bytes(&events_to_bytes(&r.events)).unwrap(), r.events);
+    // A replay may not ask to be played for longer than the four-hour budget: with no events
+    // the player stands at spawn and the run would play every tick it names (SPEC-NOTES 57m).
+    for n in [json!(mpe_score::play::MAX_PLAY_TICKS + 1), json!(u64::MAX), json!(-1), json!(1.5), json!("9")] {
+        let mut v = r.to_json();
+        v["play_ticks"] = n.clone();
+        assert!(Replay::from_json(&v).is_err(), "play_ticks {n} was accepted");
+    }
+    let mut v = r.to_json();
+    v["play_ticks"] = json!(mpe_score::play::MAX_PLAY_TICKS);
+    assert_eq!(Replay::from_json(&v).unwrap().play_ticks, Some(mpe_score::play::MAX_PLAY_TICKS));
+    v["play_ticks"] = Value::Null;
+    assert_eq!(Replay::from_json(&v).unwrap().play_ticks, None);
     // Garbage is rejected, never a panic.
     assert!(events_from_bytes(&[0xff; 12]).is_err());
     assert!(events_from_bytes(&[5, 1]).is_err());
