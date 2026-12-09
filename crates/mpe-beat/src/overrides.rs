@@ -167,6 +167,9 @@ pub fn apply(beats: &Value, ovr: &Value) -> Outcome<Value> {
         inten: ints(&art["beat_intensity"]),
         down: ints(&art["downbeats"]),
     };
+    // Imported downbeats are beat indices: one that names no beat is dropped before any op,
+    // since `set_meter` counts up from it and a remap indexes by it (SPEC-NOTES 24l).
+    g.norm_down();
     for op in ovr["ops"].as_array().cloned().unwrap_or_default() {
         match op["op"].as_str() {
             Some("tempo_double") => {
