@@ -365,8 +365,9 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
             let Some(base) = role_tile(ts, role, z.as_deref()) else { continue };
             let key = match base.autotile.as_ref().and_then(|g| ts.autotile.get(g)) {
                 Some(grp) => {
-                    // A variant with no frames or atlas image counts as missing (11 sec 6).
-                    let ok = |k: &&String| ts.tile(k).is_some_and(|t| ts.drawable(t));
+                    // A variant with no frames or atlas image counts as missing, and so does one
+                    // made for another zone: zoned tiles appear only in their zone (11 sec 6).
+                    let ok = |k: &&String| ts.tile(k).is_some_and(|t| ts.drawable(t) && in_zone(t, z.as_deref()));
                     let m = autotile::mask(&g, col, ty, grp.mode);
                     grp.map
                         .get(&m)

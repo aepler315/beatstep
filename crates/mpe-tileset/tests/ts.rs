@@ -957,6 +957,34 @@ fn autotile_variants_without_art_fall_back_to_the_base_tile() {
 }
 
 #[test]
+fn autotile_variants_made_for_another_zone_stay_in_that_zone() {
+    // An unzoned ground tile whose group maps every mask to a night-only variant: the night
+    // section gets the variant and the day section keeps the base tile (11 sec 6).
+    let mut m = minimal();
+    m["zones"] = json!({"night": {"labels": ["B"]}});
+    let mut map = serde_json::Map::new();
+    for mask in 0..16 {
+        map.insert(mask.to_string(), json!("ground_night"));
+    }
+    m["tiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key": "ground_night", "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16], "zone": "night"}));
+    m["autotile"] = json!({"ground": {"mode": "bitmask4", "map": map}});
+    let ts = load(&package(&m, &[])).value.unwrap();
+    let lv = level_with_zones(json!([
+        {"tx0": 0, "tx1": 4, "section": 0, "label": "A", "intensity": 0},
+        {"tx0": 4, "tx1": 8, "section": 1, "label": "B", "intensity": 0},
+    ]));
+    let s = skin(&lv, &ts).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    let col = mpe_tileset::skin::unrle(s["collision"].as_str().unwrap()).unwrap();
+    let bottom: Vec<&str> = col[..8].iter().map(|&i| pal[i as usize].as_str()).collect();
+    assert_eq!(&bottom[..4], &["ground"; 4]);
+    assert_eq!(&bottom[4..], &["ground_night"; 4]);
+}
+
+#[test]
 fn filled_roles_do_not_replace_the_packages_own_autotile_groups() {
     // the solid art is missing, and the hazard uses a group named like the default ground's
     // copy: filling the solid role must not overwrite it, or hazards would draw as ground
