@@ -243,6 +243,52 @@ fn letters_of(secs: &[(usize, usize, usize, Option<bool>)]) -> Vec<String> {
         .collect()
 }
 
+/// How many labels there are: `A..Z`, then `AA..ZZ`.
+pub const MAX_LABELS: usize = 26 + 26 * 26;
+
+/// The model with at most `MAX_LABELS` clusters. Clusters past that, by first appearance, join
+/// the kept cluster whose section is most like theirs (σ), or the last kept one where σ is not
+/// known, with a warning: past `ZZ` the next label repeated `ZA` with another index, which the
+/// invariant check refused, so the whole analysis failed (SPEC-NOTES 68c).
+fn cap_labels(m: &Model, diags: &mut Diagnostics) -> Option<Model> {
+    let mut order: Vec<usize> = Vec::new();
+    for s in &m.sections {
+        if !order.contains(&s.2) {
+            order.push(s.2);
+        }
+    }
+    if order.len() <= MAX_LABELS {
+        return None;
+    }
+    let kept: std::collections::BTreeSet<usize> = order[..MAX_LABELS].iter().copied().collect();
+    let last = order[MAX_LABELS - 1];
+    let mut out = m.clone();
+    let has_sigma = m.sigma.len() == m.sections.len();
+    // The sections that keep their cluster: the candidates for the rest.
+    let keep: Vec<usize> = (0..m.sections.len()).filter(|&j| kept.contains(&m.sections[j].2)).collect();
+    let mut merged = 0;
+    for i in 0..out.sections.len() {
+        if kept.contains(&m.sections[i].2) {
+            continue;
+        }
+        let target = keep
+            .iter()
+            .copied()
+            .filter(|_| has_sigma)
+            .max_by(|&a, &b| m.sigma[i][a].total_cmp(&m.sigma[i][b]).then(b.cmp(&a)))
+            .map_or(last, |j| m.sections[j].2);
+        out.sections[i].2 = target;
+        merged += 1;
+    }
+    diags.push(Diag::warning(
+        "STR_TOO_MANY_LABELS",
+        format!(
+            "This song has more different sections than there are labels ({MAX_LABELS}), so {merged} sections share the label of the most similar one."
+        ),
+    ));
+    Some(out)
+}
+
 /// `A..Z`, then `AA, AB, …`.
 pub fn label_of(i: usize) -> String {
     if i < 26 {
@@ -255,6 +301,8 @@ pub fn label_of(i: usize) -> String {
 
 /// Turn the model into a `StructureArtifact`.
 pub fn assemble(m: &Model, beats_art: &Value, total: i64, diags: &mut Diagnostics) -> Value {
+    let capped = cap_labels(m, diags);
+    let m = capped.as_ref().unwrap_or(m);
     let beats = ints(&beats_art["beats"]);
     let inten = ints(&beats_art["beat_intensity"]);
     let free: Vec<(i64, i64)> = beats_art["free_regions"]
