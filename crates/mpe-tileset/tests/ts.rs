@@ -1129,3 +1129,35 @@ fn diagnostics_stop_at_the_limit_with_a_count_of_the_rest() {
     let more: usize = last.message.split(' ').next().unwrap().parse().unwrap();
     assert!(MAX_DIAGNOSTICS + more >= 5000 && more < 5000, "{}", last.message);
 }
+
+#[test]
+fn skinning_resolves_collision_art_once_per_zone_and_role() {
+    // 40 000 solid tiles made for a zone the level never uses, listed before the one unzoned
+    // ground tile, and a level of 200 000 solid cells: looking the base tile up for every cell
+    // walked the whole tile list each time (8 * 10^9 tile visits). Resolved once per zone and
+    // role, skinning takes a moment (11 sec 8).
+    let mut m = minimal();
+    let tiles = m["tiles"].as_array_mut().unwrap();
+    let ground = tiles.remove(0);
+    let mut list: Vec<Value> = (0..40_000)
+        .map(|i| json!({"key": format!("s{i}"), "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16], "zone": "elsewhere"}))
+        .collect();
+    list.append(tiles);
+    list.push(ground);
+    m["tiles"] = Value::Array(list);
+    m["zones"] = json!({"elsewhere": {"labels": ["nowhere"]}});
+    let ts = load(&package(&m, &[])).value.unwrap();
+    let g =
+        mpe_core::grid::Grid { width: 2000, height: 100, origin_ty: 0, cells: vec![mpe_core::grid::SOLID; 200_000] };
+    let lv = json!({
+        "schema": "mpe.level/1", "level_key": "sha256:00",
+        "grid": {"width": g.width, "height": g.height, "origin_ty": 0, "rle": g.encode_rle()},
+        "zones": [],
+    });
+    let t = std::time::Instant::now();
+    let s = skin(&lv, &ts).value.unwrap();
+    let took = t.elapsed();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    assert!(pal.iter().all(|k| k.is_empty() || k == "ground"), "{pal:?}");
+    assert!(took.as_secs() < 10, "skinning took {took:?}");
+}
