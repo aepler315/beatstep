@@ -1,9 +1,12 @@
 // Analysis and generator worker (13 sec 1): decode, beats, stand-in structure, generation and
 // verification run here so the main thread never blocks.
 import init, { Track, stand_in_structure, generate_level } from '../pkg/mpe_wasm.js';
+import { MAX_READ_SECONDS } from './chunks.js';
 
 const ready = init();
 let track = null;
+// Bumped with every decoded file: a read names the track it was planned against (SPEC-NOTES 57l).
+let rev = 0;
 
 self.onmessage = async (e) => {
   const m = e.data;
@@ -14,17 +17,22 @@ self.onmessage = async (e) => {
       const next = new Track(new Uint8Array(m.bytes), m.name);
       if (track) track.free();
       track = next;
+      rev += 1;
       const beats = track.beats_json();
       const structure = stand_in_structure(beats);
-      const rate = track.rate();
-      const channels = track.channels();
-      const frames = track.frames();
+      // The decoded audio stays here: the page reads the pieces it plays with 'pcm' (13 sec 2).
+      self.postMessage({ id: m.id, ok: true, rev, beats, structure, rate: track.rate(), channels: track.channels(), frames: track.frames(), diagnostics: track.diagnostics_json(), meta: track.meta_json() });
+    } else if (m.type === 'pcm') {
+      // Frames [from, from + n) of every channel, cut short at the end of the audio.
+      if (!track || m.rev !== rev) throw new Error('that song is no longer loaded');
+      const from = Number(m.from);
+      const n = Number(m.n);
+      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(n) || from < 0 || n < 0 || n > MAX_READ_SECONDS * track.rate()) {
+        throw new Error(`a read of ${m.n} frames from ${m.from} is out of range`);
+      }
       const pcm = [];
-      for (let c = 0; c < channels; c++) pcm.push(track.channel(c, 0, frames));
-      self.postMessage(
-        { id: m.id, ok: true, beats, structure, rate, channels, frames, pcm, diagnostics: track.diagnostics_json(), meta: track.meta_json() },
-        pcm.map((p) => p.buffer),
-      );
+      for (let c = 0; c < track.channels(); c++) pcm.push(track.channel(c, from, n));
+      self.postMessage({ id: m.id, ok: true, pcm }, pcm.map((p) => p.buffer));
     } else if (m.type === 'generate') {
       const out = generate_level(m.beats, m.structure, new Uint8Array(m.tileset || []), m.difficulty, m.salt || 0);
       self.postMessage({ id: m.id, ok: true, out });
