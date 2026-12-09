@@ -198,12 +198,28 @@ if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Ma
   const wav = readFileSync(songPath);
   const a = await analyze(wav);
   assert.equal(a.ok, true, a.error);
+  // The decoded audio stays in the worker: the page reads 20 s pieces of it as it plays
+  // (13 sec 2, SPEC-NOTES 57l).
+  assert.equal(a.pcm, undefined, 'the analysis does not copy the whole song to the page');
+  const read = async (from, n, rev = a.rev) => {
+    await globalThis.self.onmessage({ data: { type: 'pcm', from, n, rev, id: ++id } });
+    return posted.at(-1);
+  };
+  const piece = await read(1000, 500);
+  assert.equal(piece.ok, true, piece.error);
+  assert.equal(piece.pcm.length, a.channels);
+  assert.deepEqual(piece.pcm[0], track.channel(0, 1000, 500));
+  assert.equal((await read(a.frames - 10, 500)).pcm[0].length, 10, 'cut short at the end');
+  assert.equal((await read(0, 31 * a.rate)).ok, false, 'a read is at most 30 s');
+  assert.equal((await read(-5, 10)).ok, false);
   const bad = await analyze(new TextEncoder().encode('this is not audio at all, not even close'));
   assert.equal(bad.ok, false, 'an undecodable file is an error');
   for (let i = 0; i < 2; i++) {
     const b = await analyze(wav);
     assert.equal(b.ok, true, `a good file loads after a bad one: ${b.error}`);
     assert.equal(b.beats, a.beats);
+    assert.equal((await read(0, 10, b.rev - 1)).ok, false, 'a read planned against an earlier song is refused');
+    assert.equal((await read(0, 10, b.rev)).ok, true);
   }
   console.log(`worker: bad file reported (${bad.error}); the next files load`);
 }
@@ -231,8 +247,11 @@ const impFast = JSON.parse(fastTrack.share_import(share));
 assert.ok(impFast.level, JSON.stringify(impFast.diagnostics));
 assert.ok(['linear', 'anchors'].includes(impFast.map.kind), impFast.map.kind);
 assert.ok(impFast.diagnostics.some((d) => d.code === 'SHARE_SPEED_MISMATCH'));
-const song = { rate, frames: fast.length, pcm: [fast] };
+const fastRead = async (from, n) => [fast.slice(from, Math.min(fast.length, from + n))];
+const song = { rate, channels: 1, frames0: fast.length, frames: fast.length, read0: fastRead, read: fastRead };
 warpAudio(song, impFast.map);
+const warped = new Float32Array(song.frames);
+for (let f = 0; f < song.frames; f += 20 * rate) warped.set((await song.read(f, Math.min(20 * rate, song.frames - f)))[0], f);
 // compare 20 ms RMS envelopes of the warped copy and the original
 const env = (x) => {
   const w = Math.round(rate / 50);
@@ -245,7 +264,7 @@ const env = (x) => {
   return out;
 };
 const ea = env(orig);
-const eb = env(song.pcm[0]);
+const eb = env(warped);
 const m = Math.min(ea.length, eb.length) - 5;
 let num = 0;
 let da = 0;

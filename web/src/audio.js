@@ -1,48 +1,134 @@
 // Gameplay audio (13 sec 2, 13 sec 5): the decoded PCM played as 20 s AudioBuffers created on
 // demand and scheduled back to back with start(when, offset). The Game's timeline is the
-// clock; this module only turns song time into scheduled sources.
-import { planSegments, chunkOf, ctxTimeOf, usToFrame, CROSSFADE_US } from './chunks.js';
+// clock; this module only turns song time into scheduled sources. The decoded audio stays in
+// the worker: the player reads the chunks it is about to play and keeps only those around the
+// play position, so a long song is never held whole on the page (SPEC-NOTES 57l).
+import { planSegments, chunkOf, ctxTimeOf, usToFrame, CHUNK_SECONDS, CROSSFADE_US } from './chunks.js';
 
 const LOOKAHEAD_S = 1.5;
+/** How far ahead of the play position chunks are read, so each is in place before it plays. */
+export const PREFETCH_S = 10;
+
+/**
+ * Where the player gets the song's audio. `read(from, n)` gives frames `[from, from + n)` of
+ * every channel (shorter past the end), as an array or a promise of one. A `channel(c, from, n)`
+ * that returns one channel at once may stand in for it.
+ * @typedef {{ rate: number, channels: number, frames: number,
+ *   read?: (from: number, n: number) => Float32Array[] | Promise<Float32Array[]>,
+ *   channel?: (ch: number, from: number, n: number) => Float32Array }} PcmSource
+ */
 
 export class Player {
   /**
    * @param {AudioContext} ctx
-   * @param {{ rate: number, channels: number, frames: number, channel: (ch: number, from: number, n: number) => Float32Array }} pcm
+   * @param {PcmSource} pcm
    */
   constructor(ctx, pcm) {
     this.ctx = ctx;
     this.pcm = pcm;
+    this.read = pcm.read
+      ? (from, n) => pcm.read(from, n)
+      : (from, n) => Array.from({ length: pcm.channels }, (_, c) => pcm.channel(c, from, n));
     this.gain = ctx.createGain();
     this.gain.connect(ctx.destination);
     /** @type {Map<number, AudioBuffer>} */
     this.chunks = new Map();
+    /** Chunks being read: index → promise that settles once it is in `chunks` (or failed). */
+    this.loading = new Map();
+    /** Chunks whose read failed: not asked for again. */
+    this.failed = new Set();
+    /** Called with the error when a read fails. */
+    this.onError = () => {};
     /** @type {AudioBufferSourceNode[]} */
     this.sources = [];
     /** @type {{ startFrame: number, endFrame: number } | null} */
     this.loop = null;
+    /** The 50 ms after the loop end, faded out across each seam; read when the loop is set. */
+    this.tail = null;
+    this.tailLoad = null;
     this.anchor = null; // { frame, ctxTime, ratePermille }
     this.planned = 0; // song frame scheduled up to
     /** The latest loop seam's fade-in: its gain node and the context time it ends. */
     this.seamFade = null;
+    this.closed = false;
   }
 
   setLoop(startUs, endUs) {
     const r = this.pcm.rate;
     this.loop = { startFrame: usToFrame(startUs, r), endFrame: Math.min(usToFrame(endUs, r), this.pcm.frames) };
+    this.tail = null;
+    const from = this.loop.endFrame;
+    const n = Math.min(Math.round((CROSSFADE_US / 1e6) * r), this.pcm.frames - from);
+    this.tailLoad = n > 0 ? this.settle(this.read(from, n), (chs) => (this.tail = this.buffer(chs, n))) : null;
   }
 
-  chunk(index) {
-    let b = this.chunks.get(index);
-    if (b) return b;
-    const { from, frames } = chunkOf(index * 20 * this.pcm.rate, this.pcm.rate);
-    const n = Math.max(0, Math.min(frames, this.pcm.frames - from));
-    b = this.ctx.createBuffer(this.pcm.channels, Math.max(1, n), this.pcm.rate);
-    for (let c = 0; c < this.pcm.channels; c++) b.copyToChannel(this.pcm.channel(c, from, n), c);
-    // Keep the two chunks around the play position; older ones are rebuilt on demand.
-    for (const k of this.chunks.keys()) if (Math.abs(k - index) > 2) this.chunks.delete(k);
-    this.chunks.set(index, b);
+  /** Runs `use` on what `got` gives, now or when it arrives; failures go to onError. */
+  settle(got, use, failed = () => {}) {
+    const done = (chs) => {
+      if (!this.closed) use(chs);
+    };
+    const fail = (err) => {
+      failed();
+      this.onError(err);
+    };
+    if (!got || typeof got.then !== 'function') {
+      done(got);
+      return null;
+    }
+    return got.then(done, fail);
+  }
+
+  buffer(chs, n) {
+    const b = this.ctx.createBuffer(this.pcm.channels, Math.max(1, n), this.pcm.rate);
+    for (let c = 0; c < this.pcm.channels; c++) b.copyToChannel(chs[c].subarray(0, n), c);
     return b;
+  }
+
+  /** Starts reading chunk `index` if it is not here or on its way. */
+  request(index) {
+    if (this.chunks.has(index) || this.loading.has(index) || this.failed.has(index)) return;
+    const { from, frames } = chunkOf(index * CHUNK_SECONDS * this.pcm.rate, this.pcm.rate);
+    const n = Math.max(0, Math.min(frames, this.pcm.frames - from));
+    let arrivedLater = false;
+    const p = this.settle(
+      this.read(from, n),
+      (chs) => {
+        this.loading.delete(index);
+        this.chunks.set(index, this.buffer(chs, n));
+        // A chunk read at once is used by the pump that asked; one that arrives later goes on
+        // from where that pump stopped.
+        if (arrivedLater) this.pump();
+      },
+      () => {
+        this.loading.delete(index);
+        this.failed.add(index);
+      },
+    );
+    arrivedLater = true;
+    if (p) this.loading.set(index, p);
+  }
+
+  /** The chunk holding `index`, or null while it is being read (the read is started). */
+  chunk(index) {
+    this.request(index);
+    return this.chunks.get(index) || null;
+  }
+
+  /** Chunk indices the song plays from song frame `from` for `seconds` (in song time). */
+  chunksAhead(from, seconds) {
+    const r = this.pcm.rate;
+    const segs = planSegments({ rate: r, totalFrames: this.pcm.frames, loop: this.loop, from, until: from + Math.ceil(seconds * r) });
+    return new Set(segs.map((s) => chunkOf(s.audioFrame, r).index));
+  }
+
+  /**
+   * Reads what plays in the first seconds from song time `songUs`, and the loop's tail.
+   * Resolves once they are in place, so `start` there plays at once.
+   */
+  async prepare(songUs) {
+    const from = usToFrame(songUs, this.pcm.rate);
+    for (const k of this.chunksAhead(from, LOOKAHEAD_S + 1)) this.request(k);
+    await Promise.all([...this.loading.values(), this.tailLoad]);
   }
 
   /** Song time `songUs` plays at context time `ctxTime` (s). */
@@ -54,24 +140,41 @@ export class Player {
     this.pump();
   }
 
-  /** Schedules what plays in the next 1.5 s. Call every frame. */
+  /**
+   * Schedules what plays in the next 1.5 s, reads the chunks of the next 10 s and lets older
+   * ones go. Call every frame. Scheduling stops at a chunk still being read; it goes on when
+   * the chunk arrives, from the right point in it.
+   */
   pump() {
     const a = this.anchor;
-    if (!a) return;
+    if (!a || this.closed) return;
     const r = this.pcm.rate;
-    const ahead = Math.ceil(((this.ctx.currentTime + LOOKAHEAD_S - a.ctxTime) * r * a.ratePermille) / 1000);
-    const until = a.frame + Math.max(0, ahead);
+    const songFrameAt = (t) => a.frame + Math.max(0, Math.ceil(((t - a.ctxTime) * r * a.ratePermille) / 1000));
+    const now = songFrameAt(this.ctx.currentTime);
+    const keep = this.chunksAhead(Math.min(now, this.planned), PREFETCH_S);
+    for (const k of keep) this.request(k);
+    for (const k of this.chunks.keys()) if (!keep.has(k)) this.chunks.delete(k);
+    const until = songFrameAt(this.ctx.currentTime + LOOKAHEAD_S);
     if (until <= this.planned) return;
     const segs = planSegments({ rate: r, totalFrames: this.pcm.frames, loop: this.loop, from: this.planned, until });
     const fade = CROSSFADE_US / 1e6;
     for (const s of segs) {
       const k = chunkOf(s.audioFrame, r);
       const buf = this.chunk(k.index);
+      if (!buf) {
+        // Not read yet: pick up from here when it arrives.
+        this.planned = s.songFrame;
+        return;
+      }
+      const when = ctxTimeOf(s.songFrame, a.frame, a.ctxTime, r, this.ctx.sampleRate, a.ratePermille);
+      // A chunk that arrived late starts where the song is now, not where it should have been.
+      const late = Math.max(0, Math.ceil(((this.ctx.currentTime - when) * r * a.ratePermille) / 1000));
+      if (late >= s.frames) continue;
+      const at = late ? ctxTimeOf(s.songFrame + late, a.frame, a.ctxTime, r, this.ctx.sampleRate, a.ratePermille) : when;
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.playbackRate.value = a.ratePermille / 1000;
       let out = this.gain;
-      const when = ctxTimeOf(s.songFrame, a.frame, a.ctxTime, r, this.ctx.sampleRate, a.ratePermille);
       if (s.seam) {
         // Fade the loop head in over 50 ms; the tail of the previous pass fades out below.
         const g = this.ctx.createGain();
@@ -87,7 +190,7 @@ export class Player {
         out = this.seamFade.gain;
       }
       src.connect(out);
-      src.start(Math.max(when, this.ctx.currentTime), (s.audioFrame - k.from) / r, s.frames / r);
+      src.start(Math.max(at, this.ctx.currentTime), (s.audioFrame + late - k.from) / r, (s.frames - late) / r);
       src.onended = () => {
         this.sources = this.sources.filter((x) => x !== src);
       };
@@ -98,18 +201,13 @@ export class Player {
 
   /** Plays the 50 ms after the loop end (if the song has any) fading out across the seam. */
   fadeTail(when, fade) {
-    const r = this.pcm.rate;
-    const from = this.loop.endFrame;
-    const n = Math.min(Math.round(fade * r), this.pcm.frames - from);
-    if (n <= 0) return;
-    const b = this.ctx.createBuffer(this.pcm.channels, n, r);
-    for (let c = 0; c < this.pcm.channels; c++) b.copyToChannel(this.pcm.channel(c, from, n), c);
+    if (!this.tail) return;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(1, when);
     g.gain.linearRampToValueAtTime(0, when + fade);
     g.connect(this.gain);
     const src = this.ctx.createBufferSource();
-    src.buffer = b;
+    src.buffer = this.tail;
     src.connect(g);
     src.start(when);
     this.sources.push(src);
@@ -161,6 +259,8 @@ export class Player {
    */
   async finish(bytes) {
     this.stop();
+    this.closed = true; // a chunk still on its way is not made into a buffer
+    this.chunks.clear();
     try {
       await this.blip(bytes);
     } catch {

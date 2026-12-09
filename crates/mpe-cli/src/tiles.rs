@@ -57,6 +57,13 @@ const DEFAULT_TILESET: &[u8] = include_bytes!("../../../assets/tilesets/default.
 /// file may be a level or the `{level, report}` that `gen` writes. Collision roles the package
 /// has no art for are drawn with the default tileset's tiles.
 pub fn cmd_skin(args: &[String]) -> Result<(), String> {
+    skin_with(args, &mut |line| eprintln!("{line}"))
+}
+
+/// `cmd_skin`, with each of the package's and the skin's diagnostics passed to `warn` as
+/// `CODE message`: the skin's own `diagnostics` hold only the skin's, so a package warning
+/// (art drawn with the default tileset, a checksum, clamped physics) was lost (SPEC-NOTES 45k).
+fn skin_with(args: &[String], warn: &mut dyn FnMut(String)) -> Result<(), String> {
     let (Some(lp), Some(tp)) = (args.get(1), args.get(2)) else {
         return Err("skin needs a level file and a .mptiles file".into());
     };
@@ -68,6 +75,9 @@ pub fn cmd_skin(args: &[String]) -> Result<(), String> {
     let s = mpe_tileset::skin::skin_package(&level, &bytes, DEFAULT_TILESET);
     eprintln!("skinned in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     let v = s.value.ok_or_else(|| serde_json::to_string(&s.diags).unwrap())?;
+    for d in &s.diags {
+        warn(format!("{} {}", d.code, d.message));
+    }
     let text = serde_json::to_string(&v).unwrap();
     match args.get(3) {
         Some(o) => std::fs::write(o, text).map_err(|e| format!("{o}: {e}")),
@@ -110,7 +120,10 @@ mod tests {
         std::fs::write(&lp, serde_json::to_vec(&lv).unwrap()).unwrap();
         std::fs::write(&tp, &pkg).unwrap();
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
-        super::cmd_skin(&["skin".into(), path(&lp), path(&tp), path(&op)]).unwrap();
+        let mut lines = Vec::new();
+        super::skin_with(&["skin".into(), path(&lp), path(&tp), path(&op)], &mut |l| lines.push(l)).unwrap();
+        // the package's own warnings reach the user too: the hazard art comes from the default
+        assert!(lines.iter().any(|l| l.starts_with("TS_MISSING_ROLE") && l.contains("hazard")), "{lines:?}");
         let s: Value = serde_json::from_slice(&std::fs::read(&op).unwrap()).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
