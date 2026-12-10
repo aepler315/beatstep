@@ -493,6 +493,22 @@ pub fn slot_in_bar(slot: u32) -> u32 {
     slot % 64
 }
 
+/// Where `p` falls in its bar, as a slot within the bar (`beat in bar * 4 + quarter`), read from
+/// its beat and subdivision so that judged and free-play points compare at the same point of the
+/// music. A judged point's `slot` already encodes that; a free-play point's `slot` only counts its
+/// place in the free region, so one on a beat takes that beat's position and one between beats
+/// has none (SPEC-NOTES 95c).
+pub fn bar_slot(p: &Point, starts: &[usize], beat_ticks: &[i64]) -> Option<u32> {
+    if p.sub != 0 {
+        return Some(slot_in_bar(p.slot));
+    }
+    if beat_ticks.get(p.beat) != Some(&p.tick) {
+        return None;
+    }
+    let bar = bar_of(starts, p.beat)?;
+    Some(((p.beat - starts[bar]).min(15) * 4) as u32)
+}
+
 fn ceil_div(a: i64, b: i64) -> i64 {
     a.div_euclid(b) + i64::from(a.rem_euclid(b) != 0)
 }
@@ -902,7 +918,7 @@ pub fn plan(inp: &PlanInputs) -> Plan {
             if let Some(lb) = lb {
                 moved.1 += 1;
                 let meter = bars.of_beat.get(p.beat).map_or(4, |x| x.1);
-                let at = t.studio_slot(lb, meter, p.slot);
+                let at = bar_slot(&p, &starts, &song.ticks).and_then(|s| t.studio_slot(lb, meter, s));
                 if let Some(&(v, c)) = at.and_then(|(b, s)| t.studio_bar.get(&b)?.get(&s)) {
                     if w[v as usize] > 0 {
                         verb = v;
