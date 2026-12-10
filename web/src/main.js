@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame, trackReplaced } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -19,9 +19,9 @@ const state = {
   defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
-  // { name, beats, structure, rate, channels, frames, read, frames0, read0, imported }: the
-  // worker keeps the audio; `read0` reads the decoded frames (`frames0` of them) and `read`
-  // the song as it plays, moved onto a share's timeline (SPEC-NOTES 57l)
+  // { name, beats, structure, rate, channels, frames, read, frames0, read0, rev, imported }:
+  // the worker keeps the audio (its track `rev`); `read0` reads the decoded frames (`frames0`
+  // of them) and `read` the song as it plays, moved onto a share's timeline (SPEC-NOTES 57l)
   song: null,
   level: null, // { level, report, physics }
   tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
@@ -128,14 +128,19 @@ $('file').addEventListener('change', async (e) => {
     // so that session ends first (SPEC-NOTES 57r).
     endSession();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
-    if (!current()) return;
+    if (!current()) {
+      // An overtaken pick that decoded still replaced the worker's track, so the song before it
+      // has no audio left: it stops being playable in case the later pick fails (SPEC-NOTES 57s).
+      if (trackReplaced(state.song, r.rev)) dropSong();
+      return;
+    }
     const beats = JSON.parse(r.beats);
     epochs.analysisChanged();
     // a level for the previous song may have come back meanwhile
     $('play').disabled = true;
     $('share').disabled = true;
     const read0 = trackReader(r.rev);
-    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0 };
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0, rev: r.rev };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
@@ -148,6 +153,15 @@ $('file').addEventListener('change', async (e) => {
     }
   }
 });
+
+function dropSong() {
+  epochs.analysisChanged(); // a level still being built for it is dropped
+  state.song = null;
+  state.level = null;
+  state.recipe = null;
+  $('play').disabled = true;
+  $('share').disabled = true;
+}
 
 async function generate() {
   await ready;
