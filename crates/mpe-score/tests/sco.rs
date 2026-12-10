@@ -36,6 +36,29 @@ fn fx(d: u8) -> Fx {
     }
 }
 
+/// The click fixture's level at difficulty `d` with generation salt `salt`.
+fn fx_salt(d: u8, salt: u32) -> Fx {
+    let (beats, st, phys) = (fixture("beats_click_120"), fixture("structure_ABABCB"), fixture("physics_default"));
+    let p = PhysicsProfile::from_artifact(&phys).unwrap();
+    let pid = p.id();
+    let rules = mpe_gen::TileRules::default_for(&pid);
+    let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+    let out = mpe_gen::generate(&mpe_gen::GenInput {
+        beats: &beats,
+        beats_id: &bid,
+        structure: &st,
+        structure_id: &sid,
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &mpe_gen::GenParams::with(d, salt),
+        check_softlocks: true,
+        transfer: None,
+    });
+    Fx { level: out.value.unwrap().level, beats, p }
+}
+
 impl Fx {
     fn l(&self) -> Level {
         Level::from_json(&self.level).unwrap()
@@ -90,15 +113,23 @@ fn sco02_one_beat_late_on_the_next_beat_is_perfect() {
     // Follow the golden path, but stop for exactly one beat just before a flat jump, then go
     // on with every later event one beat late. That jump is pressed a beat after its golden
     // beat, on the next beat, at about the same place: perfect, though out of its own window.
-    let f = fx(3);
-    let l = f.l();
-    let song = f.song();
-    let flat = (1..l.actions.len())
-        .find(|&i| {
-            let a = &l.actions[i];
-            a.judged && f.level["actions"][i]["verb"] == "flat" && a.tick - l.actions[i - 1].land_tick >= 80
+    // Most click-fixture levels have gaps or rises where a flat jump used to be, so take the
+    // first level (d3 first, then d4 and d5) that has a flat jump with a run-up.
+    let (f, flat) = [3u8, 4, 5]
+        .into_iter()
+        .flat_map(|d| (0..16).map(move |salt| (d, salt)))
+        .find_map(|(d, salt)| {
+            let f = if salt == 0 { fx(d) } else { fx_salt(d, salt) };
+            let l = f.l();
+            let i = (1..l.actions.len()).find(|&i| {
+                let a = &l.actions[i];
+                a.judged && f.level["actions"][i]["verb"] == "flat" && a.tick - l.actions[i - 1].land_tick >= 80
+            })?;
+            Some((f, i))
         })
         .expect("a flat jump with a run-up");
+    let l = f.l();
+    let song = f.song();
     let a = l.actions[flat].clone();
     let beat = 120; // ticks per beat at 120 BPM
     let stop = a.tick - 40;

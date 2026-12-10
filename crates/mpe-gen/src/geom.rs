@@ -92,6 +92,7 @@ pub struct Geo<'a> {
     pub dropped: Vec<usize>,
     solve_cache: std::collections::HashMap<(i64, i64, i64), Option<mpe_physics::BeatJump>>,
     land_cache: std::collections::HashMap<(u32, i64), Option<u32>>,
+    tol_cache: std::collections::HashMap<(i64, i64, i64, u32, i64), Option<mpe_physics::BeatJump>>,
     /// Rejected candidates by reason, for tuning.
     pub rejects: std::collections::BTreeMap<&'static str, u32>,
 }
@@ -213,6 +214,7 @@ impl<'a> Geo<'a> {
             rejects: Default::default(),
             solve_cache: Default::default(),
             land_cache: Default::default(),
+            tol_cache: Default::default(),
         }
     }
 
@@ -299,21 +301,17 @@ impl<'a> Geo<'a> {
         // The goal acts as one more action, so the last landing comes before it.
         let tn = plan.actions.get(i + 1).map(|q| q.p.tick).unwrap_or(plan.end_tick - TICK_HZ / 4);
         let free = pa.p.free;
-        let wt = if free { round_div64(FREE_WINDOW_MS * TICK_HZ, 1000) } else { self.window_ticks };
         let pmin =
             if free { self.rules.platform_min_tiles.max(FREE_PLATFORM_MIN) } else { self.rules.platform_min_tiles };
         let prev = st.acts.last();
         let prev_a = prev.map(|a| a.a).unwrap_or(0);
         let ty = st.ty;
         let w = self.w();
-        let buffer = self.p.jump_buffer_ticks as i64;
         let mut min_e = prev_a + pmin - 1;
         if let Some(a) = prev {
             min_e = min_e.max(col(self.x(a.lreach) + w - 1));
         }
         min_e = min_e.max(st.cols.len() as i64 - 1);
-        let sec = &plan.sections[pa.section];
-        let lethal = self.lethal(sec.intensity);
 
         if c.verb == Verb::Drop && !c.flat {
             if free || pa.p.sal >= 500 {
@@ -420,7 +418,95 @@ impl<'a> Geo<'a> {
             // No grid tick fits: aim for the shortest legal flight.
             chosen = self.solve(self.min_flight, lo, hi);
         }
-        let Some(bj) = chosen else { return self.rej("no_solve") };
+        let Some(first) = chosen else { return self.rej("no_solve") };
+        if let Some(r) = self.check_jump(st, i, c, bans, first) {
+            return Some(r);
+        }
+        // The first choice failed its windows (10 sec 5.3, 5.4). Try jumps whose whole hold band
+        // reaches the landing row, first at the grid targets, then off the grid at the longest
+        // flight before the next action: an off-grid landing is accepted (10 sec 5.3), and a
+        // longer flight leaves room for a gap between the windows (SPEC-NOTES 34m).
+        if free {
+            return None;
+        }
+        let tol = self.diff.hold_tol as u32;
+        let mut alts: Vec<i64> = targets.iter().map(|&g| g - t).collect();
+        alts.push(limit - t);
+        let mut tried = vec![first];
+        for f in alts {
+            let Some(bj) = self.solve_tol(f, lo, hi, tol, tn - t) else { continue };
+            if tried.contains(&bj) {
+                continue;
+            }
+            tried.push(bj);
+            if let Some(r) = self.check_jump(st, i, c, bans, bj) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    /// A beat-locked jump whose holds `hold - tol ..= full` all reach the landing row and that
+    /// lands no later than `cap` ticks after takeoff (the next action, C6), with the objective
+    /// and tie order of `solve_beat_jump` (10 sec 5.3).
+    fn solve_tol(&mut self, flight: i64, lo: i64, hi: i64, tol: u32, cap: i64) -> Option<mpe_physics::BeatJump> {
+        let key = (flight, lo, hi, tol, cap);
+        if let Some(r) = self.tol_cache.get(&key) {
+            return *r;
+        }
+        let target = flight.max(0) as u32;
+        let mut best: Option<((u32, i64, i64, i64), mpe_physics::BeatJump)> = None;
+        for hold in 1..=self.table.full_hold {
+            let low = hold.saturating_sub(tol).max(1);
+            for dy in lo..=hi {
+                let Some(land) = self.landing(hold, dy) else { break };
+                if self.landing(low, dy).is_none() {
+                    break;
+                }
+                if land as i64 > cap {
+                    continue;
+                }
+                let k = (land.abs_diff(target), -(hold as i64), dy.abs(), -dy);
+                if best.as_ref().is_none_or(|(b, _)| k < *b) {
+                    best = Some((k, mpe_physics::BeatJump { hold, dy_tiles: dy, land_ticks: land }));
+                }
+            }
+        }
+        let r = best.map(|b| b.1);
+        self.tol_cache.insert(key, r);
+        r
+    }
+
+    /// Check one jump for action `i` against C1–C7 by the window sweep, and lay its columns.
+    fn check_jump(
+        &mut self,
+        st: &State,
+        i: usize,
+        c: Cand,
+        bans: &BTreeSet<Ban>,
+        bj: mpe_physics::BeatJump,
+    ) -> Option<(Act, Vec<Col>, i64)> {
+        let plan = self.plan;
+        let pa: Planned = plan.actions[i];
+        let t = pa.p.tick;
+        let tn = plan.actions.get(i + 1).map(|q| q.p.tick).unwrap_or(plan.end_tick - TICK_HZ / 4);
+        let free = pa.p.free;
+        let wt = if free { round_div64(FREE_WINDOW_MS * TICK_HZ, 1000) } else { self.window_ticks };
+        let pmin =
+            if free { self.rules.platform_min_tiles.max(FREE_PLATFORM_MIN) } else { self.rules.platform_min_tiles };
+        let prev = st.acts.last();
+        let prev_a = prev.map(|a| a.a).unwrap_or(0);
+        let ty = st.ty;
+        let w = self.w();
+        let buffer = self.p.jump_buffer_ticks as i64;
+        let mut min_e = prev_a + pmin - 1;
+        if let Some(a) = prev {
+            min_e = min_e.max(col(self.x(a.lreach) + w - 1));
+        }
+        min_e = min_e.max(st.cols.len() as i64 - 1);
+        let sec = &plan.sections[pa.section];
+        let lethal = self.lethal(sec.intensity);
+        let full = self.table.full_hold;
         let dy = bj.dy_tiles;
         let verb = if c.flat { Verb::Gap } else { c.verb };
         if bans.contains(&(i, verb, dy)) && !c.flat {
