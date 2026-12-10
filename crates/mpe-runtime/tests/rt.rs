@@ -32,6 +32,28 @@ fn fx(d: u8) -> Fx {
     }
 }
 
+/// The click fixture's level at difficulty `d` with generation salt `salt`.
+fn fx_salt(d: u8, salt: u32) -> Fx {
+    let (beats, st, phys) = (fixture("beats_click_120"), fixture("structure_ABABCB"), fixture("physics_default"));
+    let p = PhysicsProfile::from_artifact(&phys).unwrap();
+    let pid = p.id();
+    let rules = mpe_gen::TileRules::default_for(&pid);
+    let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+    let out = mpe_gen::generate(&mpe_gen::GenInput {
+        beats: &beats,
+        beats_id: &bid,
+        structure: &st,
+        structure_id: &sid,
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &mpe_gen::GenParams::with(d, salt),
+        check_softlocks: true,
+    });
+    Fx { level: out.value.unwrap().level, beats, p }
+}
+
 impl Fx {
     fn l(&self) -> Level {
         Level::from_json(&self.level).unwrap()
@@ -332,26 +354,29 @@ fn rt05_respawn_count_in_then_back_on_the_golden_path() {
 /// playing on while the session waits for a respawn that never comes.
 #[test]
 fn rt05_death_found_in_a_rollback_is_reported_by_the_next_frame() {
-    let f = fx(4);
-    let l = f.l();
-    let g = l.golden_events(&f.song());
     // Play the golden path to 59 ticks past a jump press, then learn (late) that the press was
-    // let go within the same tick. Find a jump whose loss kills inside the rollback window.
+    // let go within the same tick. Find a jump whose loss kills inside the rollback window, on
+    // the first click-fixture level (d4 or d5, where pits are lethal) that has one.
     let mut found = None;
-    for e in g.iter().filter(|e| e[2] & JUMP != 0) {
-        let mut s = f.session();
-        for x in &g {
-            s.input_at(*x);
-        }
-        let a = s.catch_up(e[0] + 59);
-        assert!(a.died.is_none() && !s.waiting_for_respawn(), "the golden path survives");
-        assert!(s.input_at([e[0], 0, e[2] & !JUMP]), "applied by rolling back");
-        if s.waiting_for_respawn() {
-            found = Some((s, e[0]));
-            break;
+    'levels: for (d, salt) in [4, 5].into_iter().flat_map(|d| (0..16).map(move |salt| (d, salt))) {
+        let f = fx_salt(d, salt);
+        let g = f.l().golden_events(&f.song());
+        let jumps: Vec<[i64; 3]> = g.iter().copied().filter(|e| e[2] & JUMP != 0).collect();
+        for e in jumps {
+            let mut s = f.session();
+            for x in &g {
+                s.input_at(*x);
+            }
+            let a = s.catch_up(e[0] + 59);
+            assert!(a.died.is_none() && !s.waiting_for_respawn(), "the golden path survives");
+            assert!(s.input_at([e[0], 0, e[2] & !JUMP]), "applied by rolling back");
+            if s.waiting_for_respawn() {
+                found = Some((f, g, s, e[0]));
+                break 'levels;
+            }
         }
     }
-    let (mut s, t) = found.expect("losing some jump kills within 250 ms");
+    let (f, g, mut s, t) = found.expect("losing some jump kills within 250 ms");
     // The death moved the tick back to the checkpoint; the step count still only counts steps.
     assert!(s.resimulated_ticks <= 60, "{} re-simulated ticks for a 59-tick rollback", s.resimulated_ticks);
     let a = s.advance_to(t + 60);
