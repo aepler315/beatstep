@@ -103,7 +103,7 @@ $('file').addEventListener('change', async (e) => {
   if (!f) return;
   const current = pickSong();
   status(`Analysing ${f.name}…`);
-  $('play').disabled = true;
+  playReady(false);
   try {
     const bytes = await f.arrayBuffer();
     if (!current()) return; // a later pick is being read or analysed
@@ -119,7 +119,7 @@ $('file').addEventListener('change', async (e) => {
     }
     const beats = JSON.parse(r.beats);
     songRev += 1;
-    $('play').disabled = true; // a level for the previous song may have come back meanwhile
+    playReady(false); // a level for the previous song may have come back meanwhile
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, rev: r.rev };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
@@ -130,11 +130,20 @@ $('file').addEventListener('change', async (e) => {
   }
 });
 
+// Play is offered when a level is ready and no tap test is running: the song and the game keys
+// would play over the clicks and catch the taps (12 sec 5, SPEC-NOTES 57v).
+let levelPlayable = false;
+let calibrating = false;
+function playReady(ready) {
+  levelPlayable = ready;
+  $('play').disabled = !levelPlayable || calibrating;
+}
+
 function dropSong() {
   songRev += 1; // a level still being built for it is dropped
   state.song = null;
   state.level = null;
-  $('play').disabled = true;
+  playReady(false);
 }
 
 async function generate() {
@@ -161,7 +170,7 @@ async function generate() {
   state.renderer.setLevel(out.level, skin, out.physics);
   const passed = out.report && out.report.passed;
   status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
-  $('play').disabled = false;
+  playReady(true);
 }
 $('difficulty').addEventListener('change', generate);
 
@@ -178,7 +187,7 @@ function phraseStartsUs(beats, st) {
 
 async function play() {
   const { song, level } = state;
-  if (!song || !level) return;
+  if (!song || !level || calibrating) return;
   // End the previous session (or a Play still starting) first, so its loop, controls and audio
   // stop before its Game is freed.
   endSession();
@@ -372,7 +381,7 @@ async function useTileset(r) {
   endSession();
   // The old level belongs to the old renderer and physics: nothing to play until the new
   // tileset's level arrives, and a level still being built for the old one is dropped.
-  $('play').disabled = true;
+  playReady(false);
   state.level = null;
   genRev += 1;
   if (state.view) state.view.free();
@@ -428,6 +437,8 @@ const calibrate = exclusive(
   },
   (busy) => {
     $('taptest').disabled = busy;
+    calibrating = busy;
+    playReady(levelPlayable);
   },
 );
 $('taptest').addEventListener('click', () => calibrate());
