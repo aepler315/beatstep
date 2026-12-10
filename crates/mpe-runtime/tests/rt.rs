@@ -751,3 +751,40 @@ fn rt07_presses_during_the_loop_are_judged_and_replayed() {
     assert_eq!(c(&before, "perfect") + c(&before, "great") + c(&before, "good"), 0, "{}", before["counts"]);
     assert_eq!(c(&before, "off"), c(&rep, "perfect") + c(&rep, "great") + c(&rep, "good") + c(&rep, "off"));
 }
+
+/// 13 sec 4.4: a key let go after the death's tick, but before the frame that reports the death,
+/// stays let go for the next attempt instead of being dropped with the old attempt's queue.
+#[test]
+fn a_release_queued_after_a_death_holds_across_the_respawn() {
+    let f = fx_salt(4, 0);
+    let l = f.l();
+    let start = l.start_tick;
+    // Holding only Right runs into the first lethal pit or hazard: find the tick of that death.
+    let mut probe = f.session();
+    probe.input_at([start, 0, RIGHT]);
+    let mut death = None;
+    for t in start + 1..start + 60 * 240 {
+        probe.catch_up(t);
+        if probe.waiting_for_respawn() {
+            death = Some(t);
+            break;
+        }
+    }
+    let d = death.expect("running without jumping dies");
+    // Same run, but Right is let go 5 ticks after the death, before the next frame.
+    let mut s = f.session();
+    s.input_at([start, 0, RIGHT]);
+    assert!(!s.input_at([d + 5, 0, 0]), "queued, not a rollback");
+    let a = s.catch_up(d + 60);
+    assert!(a.died.is_some() && s.waiting_for_respawn());
+    assert_eq!(s.player().buttons & RIGHT, 0, "Right stays let go for the next attempt");
+    // After the count-in the player stands still, and the replay reproduces the run.
+    s.respawned();
+    let from = s.player().clone();
+    let t = s.tick();
+    s.catch_up(t + 240);
+    assert_eq!(s.player().body.vx, 0);
+    assert!(s.player().body.x <= from.body.x + 1, "no walking without Right");
+    let r = mpe_score::score_replay(&f.level, &f.beats, &f.p, &s.replay()).unwrap();
+    assert_eq!(r["deaths"], s.report()["deaths"]);
+}
