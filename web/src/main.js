@@ -115,7 +115,7 @@ $('file').addEventListener('change', async (e) => {
   if (!f) return;
   const current = pickSong();
   status(`Analysing ${f.name}…`);
-  $('play').disabled = true;
+  playReady(false);
   $('share').disabled = true;
   $('sharedplay').hidden = true;
   state.shared = null;
@@ -137,7 +137,7 @@ $('file').addEventListener('change', async (e) => {
     const beats = JSON.parse(r.beats);
     epochs.analysisChanged();
     // a level for the previous song may have come back meanwhile
-    $('play').disabled = true;
+    playReady(false);
     $('share').disabled = true;
     const read0 = trackReader(r.rev);
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0, rev: r.rev };
@@ -154,12 +154,21 @@ $('file').addEventListener('change', async (e) => {
   }
 });
 
+// Play is offered when a level is ready and no tap test is running: the song and the game keys
+// would play over the clicks and catch the taps (12 sec 5, SPEC-NOTES 57v).
+let levelPlayable = false;
+let calibrating = false;
+function playReady(ready) {
+  levelPlayable = ready;
+  $('play').disabled = !levelPlayable || calibrating;
+}
+
 function dropSong() {
   epochs.analysisChanged(); // a level still being built for it is dropped
   state.song = null;
   state.level = null;
   state.recipe = null;
-  $('play').disabled = true;
+  playReady(false);
   $('share').disabled = true;
 }
 
@@ -193,7 +202,7 @@ function showLevel(out) {
   state.renderer.setLevel(out.level, skin, out.physics);
   const passed = out.report && out.report.passed;
   status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
-  $('play').disabled = false;
+  playReady(true);
   // a level built from a share's analysis cannot be shared again: export would embed this
   // file's own analysis, and the level would not rebuild from it
   $('share').disabled = !!state.song.imported || !!state.analyzing;
@@ -307,7 +316,7 @@ function phraseStartsUs(beats, st) {
 
 async function play() {
   const { song, level } = state;
-  if (!song || !level) return;
+  if (!song || !level || calibrating) return;
   // End the previous session (or a Play still starting) first, so its loop, controls and audio
   // stop before its Game is freed.
   endSession();
@@ -502,7 +511,7 @@ async function useTileset(r, url) {
   endSession();
   // The old level belongs to the old renderer and physics: nothing to play until the new
   // tileset's level arrives, and a level still being built for the old one is dropped.
-  $('play').disabled = true;
+  playReady(false);
   state.level = null;
   epochs.tilesetChanged();
   if (state.view) state.view.free();
@@ -560,6 +569,8 @@ const calibrate = exclusive(
   },
   (busy) => {
     $('taptest').disabled = busy;
+    calibrating = busy;
+    playReady(levelPlayable);
   },
 );
 $('taptest').addEventListener('click', () => calibrate());
