@@ -349,26 +349,72 @@ fn rt05_respawn_count_in_then_back_on_the_golden_path() {
     assert_eq!(r["deaths"], 1);
 }
 
+/// `f`'s level with spikes on the ground under the flat jump pressed at `press`, where the golden
+/// body is at least a tile above them, or `None` when the jump is not flat or leaves no room.
+fn spikes_under_jump(f: &Fx, press: i64) -> Option<Fx> {
+    use mpe_core::grid::{EMPTY, HAZARD, SOLID};
+    use mpe_physics::sim::col;
+    let l = f.l();
+    let tr = l.golden_trace(&f.p);
+    let at = |t: i64| tr.get((t - l.start_tick) as usize).copied();
+    let b0 = at(press)?;
+    let row = col(b0.y); // the row the runner stands in
+                         // the ticks in the air until the golden body is back at the takeoff height
+    let mut air = Vec::new();
+    let mut t = press + 1;
+    loop {
+        let b = at(t)?;
+        if b.y < b0.y {
+            return None; // lands lower: not flat
+        }
+        if b.y == b0.y && t > press + 1 {
+            break;
+        }
+        air.push(b);
+        t += 1;
+    }
+    let w = f.p.hitbox_w as i64;
+    let (c_first, c_last) = (col(b0.x + w - 1) + 1, col(at(t)?.x) - 1);
+    let mut grid = l.grid.clone();
+    let mut placed = 0;
+    for c in c_first..=c_last {
+        let over: Vec<_> = air.iter().filter(|b| col(b.x) <= c && c <= col(b.x + w - 1)).collect();
+        let high = !over.is_empty() && over.iter().all(|b| col(b.y) > row);
+        if high && grid.get(c, row) == EMPTY && grid.get(c, row - 1) == SOLID {
+            grid.set(c, row, HAZARD);
+            placed += 1;
+        }
+    }
+    if placed < 2 {
+        return None;
+    }
+    let mut level = f.level.clone();
+    level["grid"]["rle"] = Value::from(grid.encode_rle());
+    Some(Fx { level, beats: f.beats.clone(), p: f.p })
+}
+
 /// 13 sec 3.1 and 4: a late input that kills the player while the runtime re-simulates still
 /// comes back from the next frame as a death, so the shell fades and respawns instead of
 /// playing on while the session waits for a respawn that never comes.
 #[test]
 fn rt05_death_found_in_a_rollback_is_reported_by_the_next_frame() {
     // Play the golden path to 59 ticks past a jump press, then learn (late) that the press was
-    // let go within the same tick. Find a jump whose loss kills inside the rollback window, on
-    // the first click-fixture level (d4 or d5, where pits are lethal) that has one.
+    // let go within the same tick. Generated levels make even a one-tick hop clear most of
+    // their obstacles once a buffered press is accounted for (SPEC-NOTES 34o), so the test puts
+    // spikes on the ground under a flat jump's arc: the golden path clears them, the one-tick
+    // hop runs into them inside the rollback window.
     let mut found = None;
-    'levels: for (d, salt) in [4, 5].into_iter().flat_map(|d| (0..16).map(move |salt| (d, salt))) {
-        let f = fx_salt(d, salt);
-        let g = f.l().golden_events(&f.song());
-        let jumps: Vec<[i64; 3]> = g.iter().copied().filter(|e| e[2] & JUMP != 0).collect();
-        for e in jumps {
+    'levels: for d in [4, 5, 3] {
+        let base = fx(d);
+        let g = base.l().golden_events(&base.song());
+        for e in g.iter().copied().filter(|e| e[2] & JUMP != 0) {
+            let Some(f) = spikes_under_jump(&base, e[0]) else { continue };
             let mut s = f.session();
             for x in &g {
                 s.input_at(*x);
             }
             let a = s.catch_up(e[0] + 59);
-            assert!(a.died.is_none() && !s.waiting_for_respawn(), "the golden path survives");
+            assert!(a.died.is_none() && !s.waiting_for_respawn(), "the golden path clears the spikes");
             assert!(s.input_at([e[0], 0, e[2] & !JUMP]), "applied by rolling back");
             if s.waiting_for_respawn() {
                 found = Some((f, g, s, e[0]));
