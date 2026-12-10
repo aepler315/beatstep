@@ -756,21 +756,26 @@ fn rt07_presses_during_the_loop_are_judged_and_replayed() {
 /// stays let go for the next attempt instead of being dropped with the old attempt's queue.
 #[test]
 fn a_release_queued_after_a_death_holds_across_the_respawn() {
-    let f = fx_salt(4, 0);
-    let l = f.l();
-    let start = l.start_tick;
-    // Holding only Right runs into the first lethal pit or hazard: find the tick of that death.
-    let mut probe = f.session();
-    probe.input_at([start, 0, RIGHT]);
-    let mut death = None;
-    for t in start + 1..start + 60 * 240 {
-        probe.catch_up(t);
-        if probe.waiting_for_respawn() {
-            death = Some(t);
-            break;
+    // Holding only Right runs into the first lethal pit or hazard, unless a wall stops it first:
+    // take the first click-fixture level (d4 or d5, where pits are lethal) where it dies, and the
+    // tick of that death.
+    let mut found = None;
+    'levels: for (d, salt) in [4, 5].into_iter().flat_map(|d| (0..16).map(move |salt| (d, salt))) {
+        let f = fx_salt(d, salt);
+        let start = f.l().start_tick;
+        let mut probe = f.session();
+        probe.input_at([start, 0, RIGHT]);
+        for t in start + 1..start + 60 * 240 {
+            probe.catch_up(t);
+            if probe.waiting_for_respawn() {
+                found = Some((f, t));
+                break 'levels;
+            }
         }
     }
-    let d = death.expect("running without jumping dies");
+    let (f, d) = found.expect("running without jumping dies on some level");
+    let l = f.l();
+    let start = l.start_tick;
     // Same run, but Right is let go 5 ticks after the death, before the next frame.
     let mut s = f.session();
     s.input_at([start, 0, RIGHT]);
