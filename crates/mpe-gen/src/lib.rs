@@ -126,8 +126,10 @@ impl Transfer<'_> {
             .collect();
         let mut studio_bar: std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, _>> = Default::default();
         for a in &self.reference_plan.actions {
-            if let Some(b) = plan::bar_of(&starts, a.p.beat) {
-                studio_bar.entry(b).or_default().entry(plan::slot_in_bar(a.p.slot)).or_insert((a.verb, a.class));
+            let at =
+                plan::bar_of(&starts, a.p.beat).zip(plan::bar_slot(&a.p, &starts, &self.reference_plan.beat_ticks));
+            if let Some((b, s)) = at {
+                studio_bar.entry(b).or_default().entry(s).or_insert((a.verb, a.class));
             }
         }
         let studio_label = starts

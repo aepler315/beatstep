@@ -769,6 +769,96 @@ fn gen10_ratio_transfer_copies_the_same_point_in_time() {
     });
 }
 
+/// Plans a studio song and a live take at 1:1 where sections `live_free` of the live structure
+/// and `studio_free` of the studio one are free play, and checks that every live action on a
+/// grid point copies the studio action at the same beat and subdivision. A free-play point's
+/// `slot` counts its place in the free region and is not a position in the bar, so both sides
+/// are read from beat and subdivision (10 sec 7; SPEC-NOTES 95c).
+fn check_free_play_transfer(live_free: &[usize], studio_free: &[usize]) {
+    use mpe_gen::plan::Planned;
+    use mpe_gen::{make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(5, 0);
+    let plan_of = |beats: &Value, st: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+        let inp = GenInput {
+            beats,
+            beats_id: &bid,
+            structure: st,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        };
+        let (plan_key, _) = mpe_gen::keys(&inp);
+        make_plan(&inp, &plan_key)
+    };
+    let n = 128;
+    let (sb, mut ss) = (synth_beats(120, n, 11, &[]), synth_structure(n, "ABCB", 2, studio_free));
+    let (lb, mut ls) = (synth_beats(120, n, 12, &[]), synth_structure(n, "ABCB", 2, live_free));
+    // distinct ids for the two structures (`synth_structure` keys them by size and labels only)
+    for st in [&mut ss, &mut ls] {
+        st["id"] = json!(mpe_core::content_id(&*st).unwrap());
+    }
+    let studio = plan_of(&sb, &ss, None);
+    let pairs: Vec<Value> = (0..n / 4).map(|a| json!([a, a])).collect();
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": "1:1", "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"6".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio,
+        reference_structure: &ss,
+    };
+    let live = plan_of(&lb, &ls, Some(&tr));
+    // (beat, quarter in the beat); a free-play point between beats has no grid position
+    let pos = |a: &Planned, ticks: &[i64]| match a.p.sub {
+        0 => (ticks.get(a.p.beat) == Some(&a.p.tick)).then_some((a.p.beat, 0)),
+        _ => Some((a.p.beat, a.p.slot % 4)),
+    };
+    let at: std::collections::BTreeMap<_, _> =
+        studio.actions.iter().filter_map(|a| Some((pos(a, &studio.beat_ticks)?, (a.verb, a.class)))).collect();
+    let (mut checked, mut free, mut wrong) = (0, 0, Vec::new());
+    for a in &live.actions {
+        let Some(k) = pos(a, &live.beat_ticks) else { continue };
+        let Some(&w) = at.get(&k) else { continue };
+        checked += 1;
+        free += usize::from(a.p.free || at_free(&studio, k.0));
+        if (a.verb, a.class) != w {
+            wrong.push((k, a.p.slot, (a.verb, a.class), w));
+        }
+    }
+    assert!(checked > 20 && free > 4, "{live_free:?}/{studio_free:?}: too few comparable actions ({checked}, {free})");
+    assert!(
+        wrong.is_empty(),
+        "{live_free:?}/{studio_free:?}: {} of {checked} live actions did not copy the studio action at their beat: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// Whether the studio plan has a free-play action at `beat`.
+fn at_free(plan: &mpe_gen::plan::Plan, beat: usize) -> bool {
+    plan.actions.iter().any(|a| a.p.free && a.p.beat == beat)
+}
+
+/// GEN-10 with free play on one side of the alignment or both (10 sec 4.4, 10 sec 7).
+#[test]
+fn gen10_transfer_reads_free_play_positions_from_the_beat() {
+    check_free_play_transfer(&[2], &[]);
+    check_free_play_transfer(&[], &[2]);
+    check_free_play_transfer(&[2], &[2]);
+}
+
 /// Imported structure counts and indexes are bounded against the arrays they index while still
 /// `u64`, because `as usize` truncates on 32-bit targets (2^32 would become 0 in wasm32). Each
 /// huge value resolves exactly like the bounded one. A phrase of `u64::MAX` bars overflowed
