@@ -7,7 +7,7 @@ use mpe_wasm::TilesetView;
 use serde_json::{json, Value};
 
 fn default_pkg() -> Vec<u8> {
-    std::fs::read(format!("{}/../../web/assets/default.mptiles", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!("{}/../../assets/tilesets/default.mptiles", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
 /// The default package with its hazard tiles removed and hazards not allowed.
