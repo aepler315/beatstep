@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, trackReplaced } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -676,6 +676,81 @@ await check('an overtaken pick that decoded leaves no song with gone audio (SPEC
   assert.equal(state.song.name, 'F');
   assert.equal(trackReplaced(null, 5), false);
   assert.equal(trackReplaced({ rev: 3 }, undefined), false);
+});
+
+await check('a play session started while its context resumes can be stopped and does not start', async () => {
+  // A context whose resume() waits until it is released; close() rejects a pending resume,
+  // as browsers do.
+  const deferredCtx = ({ rejectOnClose = false } = {}) => {
+    let release;
+    let fail;
+    const ctx = {
+      closed: 0,
+      resume: () =>
+        new Promise((res, rej) => {
+          release = res;
+          fail = rej;
+        }),
+      close: async () => {
+        ctx.closed++;
+        if (rejectOnClose) fail(new Error('InvalidStateError'));
+      },
+      release: () => release(),
+    };
+    return ctx;
+  };
+  for (const rejectOnClose of [false, true]) {
+    const ctx = deferredCtx({ rejectOnClose });
+    const run = startUp(ctx);
+    const going = run.resume();
+    await settle();
+    assert.equal(run.cancel(), true, 'Stop while the context resumes ends the session');
+    assert.equal(run.cancel(), false, 'a second Stop does nothing');
+    await settle();
+    assert.equal(ctx.closed, 1, 'the unused context is closed once');
+    ctx.release();
+    assert.equal(await going, false, `the session does not go on (close rejects: ${rejectOnClose})`);
+  }
+  // Not cancelled: it goes on, and a later Stop finishes the player, which closes the context.
+  const ctx = deferredCtx();
+  const run = startUp(ctx);
+  const going = run.resume();
+  ctx.release();
+  assert.equal(await going, true);
+  const finished = [];
+  run.adopt({ finish: (b) => finished.push(b) });
+  assert.equal(run.cancel(), true);
+  await settle();
+  assert.deepEqual(finished, [null]);
+  assert.equal(ctx.closed, 0, 'the player closes it, not the start-up');
+  // A resume that fails without a Stop is an error for the caller.
+  const bad = startUp({ resume: async () => { throw new Error('no audio device'); }, close: async () => {} });
+  await assert.rejects(bad.resume(), /no audio device/);
+});
+
+await check('the service worker deletes only old Beatstep caches', async () => {
+  const { readFileSync } = await import('node:fs');
+  const vm = await import('node:vm');
+  const src = readFileSync(new URL('../../web/sw.js', import.meta.url), 'utf8');
+  const handlers = {};
+  const deleted = [];
+  const names = ['beatstep-shell-old1', 'other-app-offline-v1', 'beatstep-tilesets', 'workbox-precache'];
+  const sandbox = {
+    self: { addEventListener: (t, f) => (handlers[t] = f), skipWaiting: async () => {}, clients: { claim: async () => {} } },
+    caches: {
+      keys: async () => names.slice(),
+      delete: async (k) => deleted.push(k),
+    },
+    location: { origin: 'https://example.test' },
+    URL,
+  };
+  vm.runInNewContext(src, sandbox);
+  const current = vm.runInNewContext('CACHE', sandbox);
+  names.push(current);
+  let done;
+  handlers.activate({ waitUntil: (p) => (done = p) });
+  await done;
+  assert.deepEqual(deleted, ['beatstep-shell-old1'], `kept the current ${current} and every cache that is not the shell's`);
 });
 
 console.log(`shell units: ${checks} checks passed`);

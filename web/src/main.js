@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame, trackReplaced } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -308,15 +308,37 @@ function phraseStartsUs(beats, st) {
 async function play() {
   const { song, level } = state;
   if (!song || !level) return;
+  // End the previous session (or a Play still starting) first, so its loop, controls and audio
+  // stop before its Game is freed.
+  endSession();
   let ctx;
   try {
     ctx = new AudioContext({ sampleRate: song.rate, latencyHint: 'interactive' });
   } catch {
     ctx = new AudioContext({ latencyHint: 'interactive' });
   }
-  await ctx.resume();
-  // End the previous session before freeing its Game, so its loop, controls and audio stop.
-  if (state.stopSession) state.stopSession('');
+  // The session can be ended from here on, also while the context resumes and the first audio
+  // is read: Stop, the tap test or another Play end it, and it does not start afterwards
+  // (SPEC-NOTES 57o, 57t).
+  const run = startUp(ctx);
+  const cancel = (why) => {
+    if (run.cancel()) $('stop').onclick = null;
+    if (why) status(why);
+  };
+  state.stopSession = cancel;
+  $('stop').onclick = () => cancel('Stopped.');
+  try {
+    if (!(await run.resume())) return;
+  } catch (err) {
+    cancel(`The audio did not start: ${err.message || err}`);
+    return;
+  }
+  if (state.song !== song || state.level !== level) {
+    // Another song or level took over while the context resumed.
+    cancel('');
+    return;
+  }
+  // The previous session ended before this one started; its Game is freed now.
   if (state.game) state.game.free();
   state.game = null;
   const assists = {
@@ -337,6 +359,7 @@ async function play() {
   // The song's audio is read from the worker a chunk at a time (13 sec 2, SPEC-NOTES 57l).
   const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, read: song.read };
   const player = new Player(ctx, pcm);
+  run.adopt(player);
   player.onError = (err) => status(`The song's audio could not be read: ${err.error || err}`);
   const endUs = Math.floor((song.frames * 1e6) / song.rate);
   const structure = JSON.parse(song.structure);
@@ -347,22 +370,10 @@ async function play() {
   if (game.set_loop(loopStart, endUs)) player.setLoop(loopStart, endUs);
 
   const s0 = game.start_song_us();
-  // The first seconds are read before play starts, so the song does not start late. Stop, the
-  // tap test or another Play can end the session meanwhile, so it can be ended from here on
-  // (SPEC-NOTES 57o).
-  let cancelled = false;
-  const cancel = (why) => {
-    if (!cancelled) {
-      cancelled = true;
-      $('stop').onclick = null;
-      player.finish(null);
-    }
-    if (why) status(why);
-  };
-  state.stopSession = cancel;
-  $('stop').onclick = () => cancel('Stopped.');
+  // The first seconds are read before play starts, so the song does not start late; the
+  // session can still be ended meanwhile (SPEC-NOTES 57o).
   await player.prepare(s0);
-  if (cancelled) return;
+  if (run.cancelled()) return;
   if (state.game !== game || state.song !== song || state.level !== level) {
     // Another song or level took over while the audio was read.
     cancel('');

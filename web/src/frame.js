@@ -146,6 +146,42 @@ export function afterBoot(ready, fn) {
 }
 
 /**
+ * A play session's start-up on `ctx`, which can be ended from the moment it is made: Stop, the
+ * tap test or another Play may come while the context resumes or the first audio is read
+ * (SPEC-NOTES 57o, 57t). `cancel()` ends it once and returns whether this call did; before a
+ * player is adopted it closes the context, after it finishes the player, which closes it.
+ * `resume()` resolves to whether the session should go on: false once cancelled, also when the
+ * close made the pending resume fail.
+ */
+export function startUp(ctx) {
+  let cancelled = false;
+  let player = null;
+  const run = {
+    cancelled: () => cancelled,
+    adopt(p) {
+      player = p;
+    },
+    cancel() {
+      if (cancelled) return false;
+      cancelled = true;
+      if (player) player.finish(null);
+      else Promise.resolve().then(() => ctx.close()).catch(() => {});
+      return true;
+    },
+    async resume() {
+      try {
+        await ctx.resume();
+      } catch (err) {
+        if (cancelled) return false;
+        throw err;
+      }
+      return !cancelled;
+    },
+  };
+  return run;
+}
+
+/**
  * `fn` that runs one call at a time: a call while one is still running is ignored and returns
  * `undefined`. `busy(true)` and `busy(false)` bracket each run, e.g. to disable a button.
  * Used for the tap test, which a second press would run twice over itself (SPEC-NOTES 57k).
