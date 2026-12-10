@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use world::{to_grid, Col, FLOOR_TY, ORIGIN_TY};
 
-pub const GEN_VERSION: &str = "mpe-gen/1.2.0";
+pub const GEN_VERSION: &str = "mpe-gen/1.3.0";
 /// Repair rounds after the first build (10 sec 8.4).
 const MAX_REPAIRS: usize = 8;
 const MAX_WIDTH: i64 = 1_000_000;

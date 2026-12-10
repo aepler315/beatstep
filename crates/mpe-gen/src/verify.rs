@@ -1,6 +1,6 @@
 //! Verification on the finished collision grid (10 sec 8).
 
-use crate::geom::{probes, run_jump, Act, Kind, RunEnd};
+use crate::geom::{chain_probes, prev_press, probes, run_chain, run_jump, Act, Kind, RunEnd};
 use crate::world::FLOOR_TY;
 use mpe_core::grid::Grid;
 use mpe_core::sha256_hex;
@@ -57,6 +57,8 @@ pub fn verify(v: &VerifyInput) -> Verified {
         } else {
             need.insert(a.land_tick, None);
         }
+        // the start of the buffered-press check of the action after this one
+        need.insert(a.t, None);
     }
     let jumps: Vec<usize> = (0..v.acts.len()).filter(|&i| v.acts[i].kind == Kind::Jump).collect();
     let mut b = v.spawn;
@@ -133,8 +135,12 @@ pub fn verify(v: &VerifyInput) -> Verified {
     }
     // Window sweep (10 sec 8.2).
     let mut forgiveness = Vec::new();
+    // Latest landing of each action within its hold band: a jump's from its sweep, a walk-off's
+    // golden landing.
+    let mut latest_of: BTreeMap<usize, i64> = BTreeMap::new();
     for (i, a) in v.acts.iter().enumerate() {
         if a.kind != Kind::Jump {
+            latest_of.insert(i, a.land_tick);
             continue;
         }
         let t0 = a.t - a.early;
@@ -157,6 +163,41 @@ pub fn verify(v: &VerifyInput) -> Verified {
             }
             all &= good;
         }
+        // Buffered presses (C6, SPEC-NOTES 34o): a press before the previous action's latest
+        // landing takes off on that landing with what is left of its hold, and must still land.
+        let prev = i.checked_sub(1).and_then(|j| Some((j, latest_of.get(&j).copied()?)));
+        if let Some((j, lp)) = prev.filter(|&(_, lp)| lp > t0) {
+            let pa = &v.acts[j];
+            match need.get(&pa.t).copied().flatten() {
+                Some(pre) => {
+                    for pr in chain_probes(a.early, a.late, a.t, lp, a.hold_min, a.hold_seq) {
+                        let end = run_chain(p, &world, pre, pa.t, prev_press(pa), a.t, pr);
+                        let good = matches!(end, RunEnd::Landed { ty, x, .. } if ty == a.land_ty && x + w > need_x);
+                        if let (true, RunEnd::Landed { tick, .. }) = (pr.hold <= a.hold_seq, end) {
+                            latest = latest.max(tick);
+                        }
+                        if !good {
+                            failures.push(Failure {
+                                check: "buffered",
+                                action: Some(i),
+                                detail: format!(
+                                    "a press at {} held {} ticks, buffered until the previous landing (up to {lp}), ends {end:?}",
+                                    a.t + pr.off,
+                                    pr.hold
+                                ),
+                            });
+                            break;
+                        }
+                    }
+                }
+                None => failures.push(Failure {
+                    check: "buffered",
+                    action: Some(i),
+                    detail: "golden path never got to the previous action".into(),
+                }),
+            }
+        }
+        latest_of.insert(i, latest);
         // Sequencing (C6): the latest landing within the hold band must still leave the next
         // jump's earliest press inside the jump buffer.
         if let Some(b) = v.acts.get(i + 1).filter(|b| b.kind == Kind::Jump && latest > i64::MIN) {
