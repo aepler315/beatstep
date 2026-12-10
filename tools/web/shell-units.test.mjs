@@ -155,6 +155,35 @@ await check('a scheduling batch ending inside the loop fade keeps the fade for t
   assert.ok(later.length > 0 && later.every((s) => s.to === player.gain));
 });
 
+await check('at practice speed the loop tail plays at the same rate as the song (12 sec 6)', () => {
+  const rate = 48000;
+  const ramp = Float32Array.from({ length: rate }, (_, i) => i / rate);
+  const ctx = {
+    currentTime: -1.0,
+    sampleRate: rate,
+    destination: {},
+    createGain() {
+      return { connect() {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, cancelScheduledValues() {} } };
+    },
+    createBuffer(ch, n) {
+      const b = { n, data: [], copyToChannel(d, c) { b.data[c] = Float32Array.from(d); } };
+      return b;
+    },
+    createBufferSource() {
+      return { playbackRate: { value: 1 }, connect() {}, start(when) { this.when = when; }, stop() {} };
+    },
+  };
+  const song = { rate, channels: 1, frames: rate, channel: (_, from, n) => ramp.slice(from, from + n) };
+  const player = new Player(ctx, song);
+  player.setLoop(200_000, 1_000_000);
+  // Song 0.7 s at context time 0 and 75 % speed: the 0.3 s to the seam take 0.4 s.
+  player.start(700_000, 0, 750);
+  const tailSrc = player.sources.find((x) => x.buffer === player.tail);
+  assert.ok(tailSrc && Math.abs(tailSrc.when - 0.4) < 1e-9, 'the tail plays at the seam');
+  assert.equal(tailSrc.playbackRate.value, 0.75);
+  for (const src of player.sources) assert.equal(src.playbackRate.value, 0.75);
+});
+
 await check('a loop that ends at the end of the track still fades its last pass out (13 sec 5)', () => {
   // A 1 s ramp at 48 kHz, looped from 0.2 s to its very end: there is no audio past the seam.
   const rate = 48000;
@@ -193,6 +222,7 @@ await check('a loop that ends at the end of the track still fades its last pass 
   player.start(700_000, 0);
   const tailSrc = player.sources.find((x) => x.buffer === tail);
   assert.ok(tailSrc && Math.abs(tailSrc.when - 0.3) < 1e-9, 'the tail plays at the seam');
+  assert.equal(tailSrc.playbackRate.value, 1, 'the tail plays at the session rate');
   assert.ok(ramps.some(([k, v, t]) => k === 'set' && v === 1 && Math.abs(t - 0.3) < 1e-9));
   assert.ok(ramps.some(([k, v, t]) => k === 'ramp' && v === 0 && Math.abs(t - 0.35) < 1e-9), 'the tail fades out over 50 ms');
   // Part of the tail past the end, the rest mirrored before it.
