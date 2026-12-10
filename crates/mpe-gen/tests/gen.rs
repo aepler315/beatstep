@@ -1090,6 +1090,62 @@ fn empty_imported_phrase_is_dropped() {
     }
 }
 
+/// The physics behind the buffered-press check (C6, SPEC-NOTES 34o): a press made 20 ticks before
+/// the previous landing waits in the jump buffer and takes off on that landing with only what is
+/// left of its hold, so a 25-tick hold flies as far as a 5-tick one. The window sweep alone runs
+/// each jump from the ground and would count all 25 ticks.
+#[test]
+fn buffered_press_takes_off_on_the_landing_with_what_is_left_of_its_hold() {
+    use mpe_gen::geom::{run_chain, run_jump, Probe, RunEnd};
+    use mpe_physics::{Body, Tiles, U};
+    struct Floor;
+    impl Tiles for Floor {
+        fn tile(&self, _tx: i64, ty: i64) -> u8 {
+            if ty < mpe_gen::world::FLOOR_TY {
+                mpe_core::grid::SOLID
+            } else {
+                0
+            }
+        }
+        fn kill_y(&self) -> i64 {
+            i64::MIN / 4
+        }
+    }
+    let p = physics();
+    assert!(p.jump_buffer_ticks >= 20, "{}", p.jump_buffer_ticks);
+    let b0 = Body::new(mpe_gen::SPAWN_X, mpe_gen::world::FLOOR_TY * U, true);
+    let landing = |end: RunEnd| match end {
+        RunEnd::Landed { tick, .. } => tick,
+        e => panic!("{e:?}"),
+    };
+    // flight of a press from the ground
+    let flight = |hold: u32| landing(run_jump(&p, &Floor, b0, 0, 100, Probe { off: 0, hold })) - 100;
+    let prev = (10, 40);
+    let l = landing(run_jump(&p, &Floor, b0, 0, 10, Probe { off: 0, hold: 30 }));
+    let chained = landing(run_chain(&p, &Floor, b0, 0, prev, l - 20, Probe { off: 0, hold: 25 }));
+    assert_eq!(chained - l, flight(5));
+    assert!(flight(5) < flight(25), "{} {}", flight(5), flight(25));
+}
+
+/// The buffered-press check with the fast, narrow runner the review reproduced the loss with
+/// (20 tiles/s, a quarter-tile hitbox): every level verifies at every difficulty.
+#[test]
+fn levels_verify_with_buffered_presses_for_a_fast_narrow_runner() {
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.run_speed_tps = "20".into();
+    spec.hitbox_w_tiles = "0.25".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    let rules = TileRules::default_for(&p.id());
+    for (name, b, s) in sweep_set().into_iter().take(3) {
+        for d in 1..=5u8 {
+            for salt in 0..2u32 {
+                let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, salt));
+                assert_eq!(o.report["passed"], true, "{name} d{d} salt {salt}: {}", o.report["failures"]);
+            }
+        }
+    }
+}
+
 /// A profile that takes 10 s to reach run speed on the ground and has no air control. The
 /// golden runner `X(t)` keeps adding ground acceleration, but a body in the air does not, so an
 /// action placed before the runner reaches run speed puts the terrain ahead of the player. No

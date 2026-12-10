@@ -152,6 +152,79 @@ pub fn run_jump<W: Tiles>(p: &PhysicsProfile, w: &W, b0: Body, t0: i64, t: i64, 
     RunEnd::Timeout
 }
 
+/// One run of the buffered-press check (C6, SPEC-NOTES 34o): from `pre`, the golden body at tick
+/// `t_prev` of the previous action, that action pressed on `prev_press` (empty for a walk-off),
+/// and this jump pressed at `t + off` for `hold` ticks, until this jump's first landing. A press
+/// before the previous landing waits in the jump buffer and takes off on that landing with only
+/// what is left of its hold. The previous press is let go a tick before this one, as a player
+/// must for the second press to count.
+pub fn run_chain<W: Tiles>(
+    p: &PhysicsProfile,
+    w: &W,
+    pre: Body,
+    t_prev: i64,
+    prev_press: (i64, i64),
+    t: i64,
+    pr: Probe,
+) -> RunEnd {
+    let mut b = pre;
+    let ps = t + pr.off;
+    let pe = ps + pr.hold as i64;
+    let q = (prev_press.0, prev_press.1.min(ps - 1));
+    // 0: before the previous action leaves the ground, 1: in its flight, 2: back down, 3: this
+    // jump in the air.
+    let mut phase = 0;
+    let end = pe.max(t_prev) + 1200;
+    let mut k = t_prev;
+    while k < end {
+        let jump = (k >= q.0 && k < q.1) || (k >= ps && k < pe);
+        step(&mut b, p, w, Input::right(jump));
+        k += 1;
+        if b.dead {
+            return RunEnd::Died;
+        }
+        phase = match phase {
+            0 if !b.grounded => 1,
+            1 if b.grounded => 2,
+            2 if k > ps && b.vy > 0 => 3,
+            3 if b.grounded => return RunEnd::Landed { tick: k, ty: b.y.div_euclid(U), x: b.x },
+            ph => ph,
+        };
+        if phase < 3 && k > ps + 2 * TICK_HZ {
+            return RunEnd::NoTakeoff;
+        }
+    }
+    RunEnd::Timeout
+}
+
+/// The presses the buffered-press check runs (SPEC-NOTES 34o): the earliest press and the latest
+/// one still before the previous action's latest landing `lp`, each with the shortest and the
+/// longest hold sequencing counts on. Every buffered press takes off on the same landing, so the
+/// earliest press with the shortest hold keeps the least of its hold and the latest press with
+/// the longest hold the most.
+pub fn chain_probes(early: i64, late: i64, t: i64, lp: i64, hold_min: u32, hold_seq: u32) -> Vec<Probe> {
+    let last = (lp - 1 - t).min(late);
+    let mut v: Vec<Probe> = Vec::new();
+    if last < -early {
+        return v;
+    }
+    for (off, hold) in [(-early, hold_min), (-early, hold_seq), (last, hold_min), (last, hold_seq)] {
+        if !v.iter().any(|q| q.off == off && q.hold == hold) {
+            v.push(Probe { off, hold });
+        }
+    }
+    v
+}
+
+/// The previous action's press for `run_chain`: a jump's latest-landing press, at the end of its
+/// late window held to `hold_seq`; none for a walk-off.
+pub fn prev_press(a: &Act) -> (i64, i64) {
+    match a.kind {
+        Kind::Jump => (a.t + a.late, a.t + a.late + a.hold_seq as i64),
+        Kind::Drop => (0, 0),
+    }
+}
+
 /// Probes of the window sweep (10 sec 8.2), extremes first so a failing candidate stops early.
 /// `hold_seq` (the top of the sequencing band, C6) is probed at the edges too, so the latest
 /// landing within that band is measured, not only the one at `hold` (SPEC-NOTES 34f).
@@ -433,8 +506,16 @@ impl<'a> Geo<'a> {
         let mut alts: Vec<i64> = targets.iter().map(|&g| g - t).collect();
         alts.push(limit - t);
         let mut tried = vec![first];
-        for f in alts {
-            let Some(bj) = self.solve_tol(f, lo, hi, tol, tn - t) else { continue };
+        // Where the previous action may land after `t`, a press on the beat waits in the buffer
+        // and takes off on that landing (SPEC-NOTES 34o): try the same landings again with the
+        // shorter flight from there.
+        let wait = st.acts.last().map_or(0, |a| (a.lplus - t).max(0));
+        let mut tries: Vec<(i64, i64)> = alts.iter().map(|&f| (f, tn - t)).collect();
+        if wait > 0 {
+            tries.extend(alts.iter().map(|&f| (f - wait, tn - t - wait)));
+        }
+        for (f, cap) in tries {
+            let Some(bj) = self.solve_tol(f, lo, hi, tol, cap) else { continue };
             if tried.contains(&bj) {
                 continue;
             }
@@ -538,6 +619,15 @@ impl<'a> Geo<'a> {
         }
         .max(0)
         .min(t - plan.start_tick);
+        // A press before the previous action's latest landing waits in the jump buffer and takes
+        // off on that landing with what is left of its hold (SPEC-NOTES 34o): the earliest
+        // landing may then come sooner.
+        if let Some(a) = prev.filter(|a| a.lplus > t - early) {
+            let left = (hold_min as i64 - (a.lplus - (t - early))).max(1) as u32;
+            if let Some(l) = self.landing(left, dy) {
+                minland = minland.min(a.lplus - (t - early) + l as i64);
+            }
+        }
         let lminus = t - early + minland;
         let land_ty = ty + dy;
         let x_late = self.x(t + late);
@@ -641,6 +731,23 @@ impl<'a> Geo<'a> {
                 RunEnd::Died => return self.rej("died"),
                 RunEnd::NoTakeoff => return self.rej("no_takeoff"),
                 RunEnd::Timeout => return self.rej("timeout"),
+            }
+        }
+        if let Some(pa) = prev.filter(|a| a.lplus > t - early) {
+            for pr in chain_probes(early, late, t, pa.lplus, hold_min, hold_seq) {
+                let why = match run_chain(self.p, &world, pa.pre, pa.t, prev_press(pa), t, pr) {
+                    RunEnd::Landed { tick, ty: lt, x } if lt == land_ty && x + w > need_x => {
+                        lreach = lreach.max(tick);
+                        if pr.hold <= hold_seq {
+                            lplus = lplus.max(tick);
+                        }
+                        continue;
+                    }
+                    RunEnd::Landed { .. } => "buffered_landing",
+                    RunEnd::Died => "buffered_died",
+                    RunEnd::NoTakeoff | RunEnd::Timeout => "buffered_no_takeoff",
+                };
+                return self.rej(why);
             }
         }
         let Some(land_tick) = golden_land else { return self.rej("no_golden") };
