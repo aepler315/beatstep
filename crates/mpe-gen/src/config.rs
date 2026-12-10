@@ -199,7 +199,9 @@ pub struct Difficulty {
 pub const DIFFICULTY: [Difficulty; 5] = [
     Difficulty {
         level: 1,
-        window_ms: 220,
+        // 120 and 100 ms at d1 and d2 instead of the spec's 220 and 180, so easy
+        // levels get real gaps (owner's decision, SPEC-NOTES 34k).
+        window_ms: 120,
         rate_milli: 1000,
         grid: GridKind::BeatsThinned,
         hold_tol: 24,
@@ -211,7 +213,7 @@ pub const DIFFICULTY: [Difficulty; 5] = [
     },
     Difficulty {
         level: 2,
-        window_ms: 180,
+        window_ms: 100,
         rate_milli: 1500,
         grid: GridKind::Beats,
         hold_tol: 18,
