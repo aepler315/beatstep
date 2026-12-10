@@ -185,9 +185,13 @@ impl Session {
                 self.unreported_death = Some(self.pl.respawn_ticks());
                 self.snaps.clear();
                 self.attempt.clear();
+                // Events still queued come after the death and no longer act, but the newest one
+                // is what the player holds now (a key let go during the fade stays let go,
+                // 13 sec 4.4). They are in tick order, then arrival order.
+                let held = self.pending.last().map_or(self.pl.buttons, |e| e[2]);
                 self.pending.clear();
-                // The next attempt starts with the buttons still held, marked for the replay.
-                let e = [self.pl.tick, 0, self.pl.buttons | ATTEMPT];
+                // The next attempt starts with the buttons held now, marked for the replay.
+                let e = [self.pl.tick, 0, held | ATTEMPT];
                 self.recorded.push(e);
                 self.pl.apply(e);
                 self.attempt.push(e);
