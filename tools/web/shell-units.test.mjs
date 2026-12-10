@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, trackReplaced } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -627,6 +627,55 @@ await check('a song picked after another wins, whichever file reads first (13 se
   await d;
   await settle();
   assert.deepEqual(installed, ['B', 'D']);
+});
+
+await check('an overtaken pick that decoded leaves no song with gone audio (SPEC-NOTES 57s)', async () => {
+  // The file handler's steps against a worker like worker.js: every file that decodes replaces
+  // the one track and bumps its revision; one that does not decode leaves both as they were.
+  let workerRev = 1;
+  const answers = {};
+  const analyse = (name) =>
+    new Promise((resolve, reject) => (answers[name] = (ok) => (ok ? resolve({ rev: ++workerRev }) : reject(new Error('does not decode')))));
+  const state = { song: { name: 'old', rev: 1 } };
+  const pickSong = latest();
+  const pick = async (name) => {
+    const current = pickSong();
+    try {
+      const r = await analyse(name);
+      if (!current()) {
+        if (trackReplaced(state.song, r.rev)) state.song = null;
+        return;
+      }
+      state.song = { name, rev: r.rev };
+    } catch {
+      // reported if still current; the song stays as it was
+    }
+  };
+  // A is overtaken by B while being analysed, A decodes, then B fails.
+  const a = pick('A');
+  const b = pick('B');
+  answers.A(true);
+  await a;
+  answers.B(false);
+  await b;
+  assert.equal(state.song, null, "the old song's track was replaced by A, so it is not playable");
+  // A file that does not decode keeps the song it had.
+  state.song = { name: 'C', rev: workerRev };
+  const c = pick('D');
+  answers.D(false);
+  await c;
+  assert.deepEqual(state.song, { name: 'C', rev: workerRev });
+  // An overtaken pick that does not decode keeps it too.
+  const e = pick('E');
+  const f = pick('F');
+  answers.E(false);
+  await e;
+  assert.equal(state.song.name, 'C');
+  answers.F(true);
+  await f;
+  assert.equal(state.song.name, 'F');
+  assert.equal(trackReplaced(null, 5), false);
+  assert.equal(trackReplaced({ rev: 3 }, undefined), false);
 });
 
 console.log(`shell units: ${checks} checks passed`);
