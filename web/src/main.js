@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, stepFrame, trackReplaced } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -111,7 +111,12 @@ $('file').addEventListener('change', async (e) => {
     // so that session ends first (SPEC-NOTES 57r).
     endSession();
     const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
-    if (!current()) return;
+    if (!current()) {
+      // An overtaken pick that decoded still replaced the worker's track, so the song before it
+      // has no audio left: it stops being playable in case the later pick fails (SPEC-NOTES 57s).
+      if (trackReplaced(state.song, r.rev)) dropSong();
+      return;
+    }
     const beats = JSON.parse(r.beats);
     songRev += 1;
     $('play').disabled = true; // a level for the previous song may have come back meanwhile
@@ -124,6 +129,13 @@ $('file').addEventListener('change', async (e) => {
     if (current()) status(`That file could not be analysed: ${err.error || err}`);
   }
 });
+
+function dropSong() {
+  songRev += 1; // a level still being built for it is dropped
+  state.song = null;
+  state.level = null;
+  $('play').disabled = true;
+}
 
 async function generate() {
   await ready;

@@ -170,6 +170,12 @@ export function exclusive(fn, busy = () => {}) {
  * that stays true until a later call. Used for song picks, so a slow read or analysis of an
  * earlier file cannot replace a later one (SPEC-NOTES 57m).
  */
+// The worker replaces its one track with every file it decodes, also one whose pick a later pick
+// overtook (SPEC-NOTES 57s). A song analysed before that track revision can no longer be read.
+export function trackReplaced(song, rev) {
+  return !!song && Number.isInteger(rev) && rev > song.rev;
+}
+
 export function latest() {
   let n = 0;
   return () => {
