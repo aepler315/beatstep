@@ -209,7 +209,7 @@ export class Player {
         g.gain.linearRampToValueAtTime(1, when + fade);
         g.connect(this.gain);
         out = g;
-        this.fadeTail(when, fade);
+        this.fadeTail(when, fade, a.ratePermille / 1000);
         this.seamFade = { gain: g, end: when + fade };
       } else if (this.seamFade && when < this.seamFade.end) {
         // A batch ended inside the fade: the rest of the head keeps the same envelope instead
@@ -226,8 +226,11 @@ export class Player {
     this.planned = until;
   }
 
-  /** Plays the 50 ms after the loop end (if the song has any) fading out across the seam. */
-  fadeTail(when, fade) {
+  /**
+   * Plays the 50 ms after the loop end (if the song has any) fading out across the seam, at the
+   * session's playback rate like the rest of the song (12 sec 6).
+   */
+  fadeTail(when, fade, rate) {
     if (!this.tail) return;
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(1, when);
@@ -235,6 +238,7 @@ export class Player {
     g.connect(this.gain);
     const src = this.ctx.createBufferSource();
     src.buffer = this.tail;
+    src.playbackRate.value = rate;
     src.connect(g);
     src.start(when);
     this.sources.push(src);
