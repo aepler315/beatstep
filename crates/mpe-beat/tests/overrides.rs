@@ -68,6 +68,15 @@ fn beat09_set_meter_from_bar() {
 }
 
 #[test]
+fn beat09_set_meter_past_the_last_bar_is_a_no_op() {
+    // 2^32 and 2^32 + 1 wrap to bars 0 and 1 when narrowed to a 32-bit usize (wasm32).
+    for from_bar in [2i64, 1 << 32, (1 << 32) + 1, i64::MAX] {
+        let (a, _) = run(json!([{ "op": "set_meter", "meter": 3, "from_bar": from_bar }]));
+        assert_eq!(ints(&a["downbeats"]), [0, 4], "from_bar {from_bar}");
+    }
+}
+
+#[test]
 fn beat09_nudge_all_clamps_and_drops_non_increasing() {
     let (a, _) = run(json!([{ "op": "nudge_all", "samples": 25 }]));
     assert_eq!(ints(&a["beats"]), [125, 225, 326, 425, 525, 625, 725, 825]);
