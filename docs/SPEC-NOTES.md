@@ -46,6 +46,7 @@ Each entry names the spec section, what the build does, and why.
 24j. **The tempo tail window (05 sec 5.1).** Tempo windows are 8 s long every 2 s, which left up to 2 s after the last window out of the energy check and the autocorrelation. When frames remain after the last window, one more window ends on the last frame. A file whose onsets all sit in that tail (an 850-frame file with clicks from frame 710) now gets a tempo and beats instead of none.
 24k. **MP4 gapless lengths (05 sec 2.2).** The priming delay and the stated length from an edit list or `iTunSMPB` are clamped to the decoded frame count while still `u64`, then narrowed. A bogus delay of 2^32 used to truncate to 0 on wasm32 and drain the whole file on 64-bit targets, so the same bytes gave different audio. `delay_trimmed` counts the frames actually dropped.
 24l. **Downbeats that name no beat (05 sec 10).** An override first drops any downbeat index outside the beat list, then runs its ops. `set_meter` counts up from the downbeat it starts at, so a negative index from a tampered share used to push some 10^11 indices and run out of memory before anything dropped them.
+24m. **`set_meter` past the last bar (05 sec 10).** `from_bar` is checked against the downbeat list before it narrows to `usize`, and a bar past the last downbeat leaves the grid as it is. On wasm32 `usize` is 32 bits, so a `from_bar` of 2^32 used to wrap to bar 0 and rewrite every downbeat there while 64-bit targets left them alone, giving the same override two content IDs.
 
 ## M3
 
