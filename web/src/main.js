@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -390,8 +390,9 @@ async function play() {
   }
   const lead = 0.15;
   const startAt = ctx.currentTime + lead;
-  game.start(startAt * 1e6, s0);
-  player.start(s0, startAt, assists.speed_permille);
+  // A page hidden while the first audio was read starts paused, as one hidden during play
+  // does: the song waits for Resume (13 sec 3.2, SPEC-NOTES 57w).
+  const startedPaused = !begin(game, player, s0, startAt, assists.speed_permille, document.hidden);
 
   // A change made while paused (page hidden) acts where play resumes (frame.js).
   const controls = new Controls((buttons, tMs) => applyInput(game, ctxNow(tMs), buttons), {
@@ -486,7 +487,8 @@ async function play() {
     $('hud').textContent = `deaths ${game.body()[8]}`;
     requestAnimationFrame(tick);
   };
-  status('');
+  $('resume').disabled = !startedPaused;
+  status(startedPaused ? 'Paused. Press Resume.' : '');
   requestAnimationFrame(tick);
 }
 $('play').addEventListener('click', play);
@@ -500,9 +502,15 @@ function showReport(rep, replay) {
   $('replay').href = URL.createObjectURL(blob);
 }
 
-// `url`: the https:// address it was fetched from, kept in shares ('' for a file).
-async function useTileset(r, url) {
+// Only the newest tileset pick is installed: a file or URL read that finishes after a later
+// pick is dropped (SPEC-NOTES 57x).
+const pickTileset = latest();
+
+// `url`: the https:// address it was fetched from, kept in shares ('' for a file). `current`:
+// whether this is still the newest pick.
+async function useTileset(r, url, current) {
   await ready;
+  if (!current()) return;
   const warn = (r.diagnostics || []).filter((d) => d.level !== 'info').map((d) => d.code);
   if (!r.ok) {
     status(`That tileset was not used: ${warn.join(', ') || 'it did not load'}.`);
@@ -523,24 +531,28 @@ async function useTileset(r, url) {
   if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
   state.renderer = new Renderer($('screen'), state.view);
   await state.renderer.load();
+  // A later pick took over while the art loaded; it installs and generates for itself.
+  if (!current()) return;
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);
   if (state.song) await generate();
 }
 $('tsfile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
+  const current = pickTileset();
   try {
-    await useTileset(await acceptTileset(new Uint8Array(await f.arrayBuffer())), '');
+    await useTileset(await acceptTileset(new Uint8Array(await f.arrayBuffer())), '', current);
   } catch (err) {
-    status(`Could not read the tileset: ${err.message || err}`);
+    if (current()) status(`Could not read the tileset: ${err.message || err}`);
   }
 });
 $('tsfetch').addEventListener('click', async () => {
+  const current = pickTileset();
   try {
     const url = $('tsurl').value.trim();
-    await useTileset(await fetchTilesetAfterBoot(url), url);
+    await useTileset(await fetchTilesetAfterBoot(url), url, current);
   } catch (err) {
-    status(`Could not fetch the tileset: ${err.message || err}`);
+    if (current()) status(`Could not fetch the tileset: ${err.message || err}`);
   }
 });
 
