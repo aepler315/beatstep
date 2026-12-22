@@ -10,10 +10,7 @@ pub struct Pcg32 {
 
 impl Pcg32 {
     pub fn new(initstate: u64, initseq: u64) -> Self {
-        let mut r = Pcg32 {
-            state: 0,
-            inc: (initseq << 1) | 1,
-        };
+        let mut r = Pcg32 { state: 0, inc: (initseq << 1) | 1 };
         r.next_u32();
         r.state = r.state.wrapping_add(initstate);
         r.next_u32();
@@ -48,10 +45,7 @@ impl Pcg32 {
     /// Index chosen with probability `w_i / Σw`. Panics if the weights sum to zero or exceed `u32::MAX`.
     pub fn weighted(&mut self, weights: &[u32]) -> usize {
         let total: u64 = weights.iter().map(|&w| w as u64).sum();
-        assert!(
-            total >= 1 && total <= u32::MAX as u64,
-            "weighted: sum must be in 1..=u32::MAX"
-        );
+        assert!(total >= 1 && total <= u32::MAX as u64, "weighted: sum must be in 1..=u32::MAX");
         let r = self.below(total as u32) as u64;
         let mut acc = 0u64;
         for (i, &w) in weights.iter().enumerate() {
@@ -87,9 +81,6 @@ mod tests {
     fn det01_first_six() {
         let mut r = Pcg32::new(42, 54);
         let got: Vec<u32> = (0..6).map(|_| r.next_u32()).collect();
-        assert_eq!(
-            got,
-            [2707161783, 2068313097, 3122475824, 2211639955, 3215226955, 3421331566]
-        );
+        assert_eq!(got, [2707161783, 2068313097, 3122475824, 2211639955, 3215226955, 3421331566]);
     }
 }

@@ -41,15 +41,7 @@ mod tests {
     use super::*;
     #[test]
     fn det03_vectors() {
-        for (s, t) in [
-            (0, 0),
-            (45, 0),
-            (46, 1),
-            (91, 1),
-            (92, 1),
-            (22050, 240),
-            (1102500, 12000),
-        ] {
+        for (s, t) in [(0, 0), (45, 0), (46, 1), (91, 1), (92, 1), (22050, 240), (1102500, 12000)] {
             assert_eq!(sample_to_tick(s), t, "sample {s}");
         }
         assert_eq!(bpm_milli(11025), 120_000);

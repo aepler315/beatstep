@@ -15,10 +15,7 @@ impl fmt::Display for JcsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             JcsError::Float(n) => write!(f, "floats are forbidden in canonical artifacts: {n}"),
-            JcsError::Unsafe(n) => write!(
-                f,
-                "integer outside I-JSON safe range, encode as string: {n}"
-            ),
+            JcsError::Unsafe(n) => write!(f, "integer outside I-JSON safe range, encode as string: {n}"),
         }
     }
 }
@@ -67,8 +64,7 @@ fn enc(v: &Value, out: &mut String) -> Result<(), JcsError> {
             out.push(']');
         }
         Value::Object(m) => {
-            let mut keys: Vec<(&String, Vec<u16>)> =
-                m.keys().map(|k| (k, k.encode_utf16().collect())).collect();
+            let mut keys: Vec<(&String, Vec<u16>)> = m.keys().map(|k| (k, k.encode_utf16().collect())).collect();
             keys.sort_by(|a, b| a.1.cmp(&b.1));
             out.push('{');
             for (i, (k, _)) in keys.iter().enumerate() {
@@ -112,10 +108,7 @@ mod tests {
     #[test]
     fn det02_vector() {
         let v = json!({"b": [3, 1, 2], "a": {"z": true, "y": null}, "é": "x", "A": -5});
-        assert_eq!(
-            jcs_string(&v).unwrap(),
-            "{\"A\":-5,\"a\":{\"y\":null,\"z\":true},\"b\":[3,1,2],\"é\":\"x\"}"
-        );
+        assert_eq!(jcs_string(&v).unwrap(), "{\"A\":-5,\"a\":{\"y\":null,\"z\":true},\"b\":[3,1,2],\"é\":\"x\"}");
     }
 
     #[test]

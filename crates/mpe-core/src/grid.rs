@@ -25,12 +25,7 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(width: u32, height: u32, origin_ty: i32) -> Self {
-        Grid {
-            width,
-            height,
-            origin_ty,
-            cells: vec![EMPTY; width as usize * height as usize],
-        }
+        Grid { width, height, origin_ty, cells: vec![EMPTY; width as usize * height as usize] }
     }
 
     /// Cell at tile coordinates relative to grid column 0 and `origin_ty`. Outside is empty.
@@ -44,10 +39,7 @@ impl Grid {
 
     pub fn set(&mut self, col: i64, ty: i64, code: u8) {
         let row = ty - self.origin_ty as i64;
-        assert!(
-            col >= 0 && row >= 0 && col < self.width as i64 && row < self.height as i64,
-            "set outside grid"
-        );
+        assert!(col >= 0 && row >= 0 && col < self.width as i64 && row < self.height as i64, "set outside grid");
         self.cells[row as usize * self.width as usize + col as usize] = code;
     }
 
@@ -114,9 +106,7 @@ pub fn decode_rle(width: u32, height: u32, origin_ty: i32, rle_b64: &str) -> Res
     if total > 1u64 << 31 {
         return Err(corrupt("grid too large"));
     }
-    let bytes = STANDARD
-        .decode(rle_b64.as_bytes())
-        .map_err(|_| corrupt("rle is not valid base64"))?;
+    let bytes = STANDARD.decode(rle_b64.as_bytes()).map_err(|_| corrupt("rle is not valid base64"))?;
     let mut cells = Vec::with_capacity(total as usize);
     let mut pos = 0usize;
     let mut col_in_row: u64 = 0;
@@ -133,11 +123,7 @@ pub fn decode_rle(width: u32, height: u32, origin_ty: i32, rle_b64: &str) -> Res
             return Err(corrupt("run crosses a row end"));
         }
         if cells.len() as u64 + run > total {
-            return Err(Diag::error(
-                "CORE_GRID_SIZE",
-                "decoded cell count exceeds width × height",
-            )
-            .at("grid.rle"));
+            return Err(Diag::error("CORE_GRID_SIZE", "decoded cell count exceeds width × height").at("grid.rle"));
         }
         cells.extend(std::iter::repeat_n(code as u8, run as usize));
         col_in_row = (col_in_row + run) % width as u64;
@@ -145,22 +131,11 @@ pub fn decode_rle(width: u32, height: u32, origin_ty: i32, rle_b64: &str) -> Res
     if cells.len() as u64 != total {
         return Err(Diag::error(
             "CORE_GRID_SIZE",
-            format!(
-                "decoded {} cells, expected {} × {} = {}",
-                cells.len(),
-                width,
-                height,
-                total
-            ),
+            format!("decoded {} cells, expected {} × {} = {}", cells.len(), width, height, total),
         )
         .at("grid.rle"));
     }
-    Ok(Grid {
-        width,
-        height,
-        origin_ty,
-        cells,
-    })
+    Ok(Grid { width, height, origin_ty, cells })
 }
 
 #[cfg(test)]

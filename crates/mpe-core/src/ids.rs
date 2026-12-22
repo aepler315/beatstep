@@ -43,10 +43,7 @@ pub fn strip_id_prefix(id: &str) -> &str {
 
 fn hex_decode(h: &str) -> Vec<u8> {
     assert!(h.len().is_multiple_of(2), "hex key must have even length");
-    (0..h.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex key must be hex"))
-        .collect()
+    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).expect("hex key must be hex")).collect()
 }
 
 /// Domain-separated PRNG seed `(initstate, initseq)` for `Pcg32`.
@@ -74,10 +71,7 @@ mod tests {
     #[test]
     fn vector_content_id() {
         let v = json!({"b": [3, 1, 2], "a": {"z": true, "y": null}, "é": "x", "A": -5});
-        assert_eq!(
-            content_id(&v).unwrap(),
-            "sha256:49e12dd9078766eba39709a53c9af09ac410e5e1d41f668523649603328b19b1"
-        );
+        assert_eq!(content_id(&v).unwrap(), "sha256:49e12dd9078766eba39709a53c9af09ac410e5e1d41f668523649603328b19b1");
         let mut w = v.clone();
         w["id"] = json!("sha256:whatever");
         assert_eq!(content_id(&w).unwrap(), content_id(&v).unwrap());

@@ -1,0 +1,11 @@
+[package]
+name = "mpe-physics"
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+description = "Integer platformer physics, jump tables and reachability (spec 09)"
+
+[dependencies]
+mpe-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

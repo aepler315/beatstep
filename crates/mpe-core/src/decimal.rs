@@ -29,11 +29,7 @@ pub struct DecimalError(pub String);
 
 impl fmt::Display for DecimalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "decimal must be digits with at most 6 fractional digits: {:?}",
-            self.0
-        )
+        write!(f, "decimal must be digits with at most 6 fractional digits: {:?}", self.0)
     }
 }
 impl std::error::Error for DecimalError {}
@@ -73,15 +69,8 @@ pub fn parse_decimal(s: &str) -> Result<(i128, i128), DecimalError> {
     }
     let den: i128 = 10i128.pow(fp.len() as u32);
     let ipv: i128 = ip.parse().map_err(|_| err())?;
-    let fpv: i128 = if fp.is_empty() {
-        0
-    } else {
-        fp.parse().map_err(|_| err())?
-    };
-    let num = ipv
-        .checked_mul(den)
-        .and_then(|v| v.checked_add(fpv))
-        .ok_or_else(err)?;
+    let fpv: i128 = if fp.is_empty() { 0 } else { fp.parse().map_err(|_| err())? };
+    let num = ipv.checked_mul(den).and_then(|v| v.checked_add(fpv)).ok_or_else(err)?;
     Ok((if neg { -num } else { num }, den))
 }
 
@@ -100,18 +89,7 @@ mod tests {
 
     #[test]
     fn core03_rejects() {
-        for bad in [
-            "1e3",
-            "8.",
-            ".5",
-            "0.0000001",
-            "",
-            "-",
-            "1.2.3",
-            " ",
-            "abc",
-            "1,5",
-        ] {
+        for bad in ["1e3", "8.", ".5", "0.0000001", "", "-", "1.2.3", " ", "abc", "1,5"] {
             assert!(parse_decimal(bad).is_err(), "should reject {bad:?}");
         }
     }

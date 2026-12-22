@@ -28,6 +28,7 @@ jobs:
           (cd spec/reference && python3 -I make_vectors.py)
           python3 -I tools/gen_core_extra.py
           python3 -I tools/make_fixtures.py
+          python3 -I tools/gen_physics_cross.py
           git diff --exit-code
       - name: DET-07 / DET-08 static guards
         run: python3 -I tools/check_determinism_rules.py
@@ -51,6 +52,8 @@ jobs:
         run: cargo test --workspace --release --locked
       - name: Spec vectors
         run: cargo run --release --locked -p mpe-cli -- vectors spec/vectors
+      - name: Physics speed (report)
+        run: cargo run --release --locked -p mpe-cli -- bench-physics
       - name: Determinism check
         run: cargo run --release --locked -p mpe-cli -- determinism-check corpus/manifest.json > det-${{ matrix.target }}.txt
       - uses: actions/upload-artifact@v4
@@ -77,12 +80,25 @@ jobs:
         run: |
           cargo build --release --locked -p mpe-wasm --target wasm32-unknown-unknown
           wasm-bindgen --target nodejs --out-dir target/wasm-node target/wasm32-unknown-unknown/release/mpe_wasm.wasm
-      - name: Determinism check in wasm
-        run: node tools/wasm/determinism-node.mjs target/wasm-node corpus/manifest.json > det-wasm32-node.txt
+      - name: Determinism check in wasm (and physics speed)
+        run: MPE_BENCH=1 node tools/wasm/determinism-node.mjs target/wasm-node corpus/manifest.json > det-wasm32-node.txt
       - uses: actions/upload-artifact@v4
         with:
           name: det-wasm32-node
           path: det-wasm32-node.txt
+
+  miri:
+    name: miri (DET-08, integer modules)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: miri on physics fixtures
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
+        run: cargo miri test -p mpe-physics --test phy_vectors -- phy01 phy03 phy08
 
   compare:
     name: DET outputs identical across targets

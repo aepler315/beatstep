@@ -102,6 +102,7 @@ name = "mpe-cli"
 version = "0.1.0"
 dependencies = [
  "mpe-core",
+ "mpe-physics",
  "serde_json",
 ]
 
@@ -117,10 +118,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpe-physics"
+version = "1.0.0"
+dependencies = [
+ "mpe-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mpe-wasm"
 version = "0.1.0"
 dependencies = [
  "mpe-core",
+ "mpe-physics",
  "serde_json",
  "wasm-bindgen",
 ]

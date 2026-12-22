@@ -11,10 +11,7 @@ fn root() -> PathBuf {
 
 fn load(rel: &str) -> Value {
     let p = root().join(rel);
-    serde_json::from_str(
-        &std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())),
-    )
-    .unwrap()
+    serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))).unwrap()
 }
 
 #[test]
@@ -29,16 +26,8 @@ fn core02_round_div_40() {
     let rows = v["round_div_40"].as_array().unwrap();
     assert_eq!(rows.len(), 40);
     for r in rows {
-        let (n, d, want) = (
-            r[0].as_i64().unwrap(),
-            r[1].as_i64().unwrap(),
-            r[2].as_i64().unwrap(),
-        );
-        assert_eq!(
-            round_div(n as i128, d as i128) as i64,
-            want,
-            "round_div({n}, {d})"
-        );
+        let (n, d, want) = (r[0].as_i64().unwrap(), r[1].as_i64().unwrap(), r[2].as_i64().unwrap());
+        assert_eq!(round_div(n as i128, d as i128) as i64, want, "round_div({n}, {d})");
     }
 }
 
@@ -48,17 +37,10 @@ fn core03_parse_decimal() {
     for r in v["parse_decimal_ok"].as_array().unwrap() {
         let s = r[0].as_str().unwrap();
         let (n, d) = parse_decimal(s).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(
-            (n as i64, d as i64),
-            (r[1].as_i64().unwrap(), r[2].as_i64().unwrap()),
-            "{s}"
-        );
+        assert_eq!((n as i64, d as i64), (r[1].as_i64().unwrap(), r[2].as_i64().unwrap()), "{s}");
     }
     for s in v["parse_decimal_bad"].as_array().unwrap() {
-        assert!(
-            parse_decimal(s.as_str().unwrap()).is_err(),
-            "should reject {s}"
-        );
+        assert!(parse_decimal(s.as_str().unwrap()).is_err(), "should reject {s}");
     }
 }
 
@@ -80,29 +62,10 @@ fn random_value(r: &mut Pcg32, depth: u32) -> Value {
         1 => Value::Bool(r.below(2) == 1),
         2 => json!(r.range_i64(-1_000_000_000, 1_000_000_000) * r.range_i64(-9_000, 9_000)),
         3 => {
-            let alphabet = [
-                'a',
-                'Z',
-                '0',
-                'é',
-                '\u{1f600}',
-                '"',
-                '\\',
-                '\n',
-                ' ',
-                '\u{ff61}',
-            ];
-            Value::String(
-                (0..r.below(8))
-                    .map(|_| alphabet[r.below(alphabet.len() as u32) as usize])
-                    .collect(),
-            )
+            let alphabet = ['a', 'Z', '0', 'é', '\u{1f600}', '"', '\\', '\n', ' ', '\u{ff61}'];
+            Value::String((0..r.below(8)).map(|_| alphabet[r.below(alphabet.len() as u32) as usize]).collect())
         }
-        4 => Value::Array(
-            (0..r.below(5))
-                .map(|_| random_value(r, depth + 1))
-                .collect(),
-        ),
+        4 => Value::Array((0..r.below(5)).map(|_| random_value(r, depth + 1)).collect()),
         _ => {
             let mut m = Map::new();
             for i in 0..r.below(6) {
@@ -167,36 +130,19 @@ fn core04_content_id_properties() {
         let id = content_id(&v).unwrap();
         let mut with = v.clone();
         with["id"] = json!(format!("sha256:{:064x}", case));
-        assert_eq!(
-            content_id(&with).unwrap(),
-            id,
-            "case {case}: id field changed the id"
-        );
-        assert_eq!(
-            content_id(&reorder(&mut r, &v)).unwrap(),
-            id,
-            "case {case}: key order changed the id"
-        );
+        assert_eq!(content_id(&with).unwrap(), id, "case {case}: id field changed the id");
+        assert_eq!(content_id(&reorder(&mut r, &v)).unwrap(), id, "case {case}: key order changed the id");
         let mut m = v.clone();
         mutate(&mut r, &mut m);
         assert_ne!(m, v);
-        assert_ne!(
-            content_id(&m).unwrap(),
-            id,
-            "case {case}: mutation kept the id"
-        );
+        assert_ne!(content_id(&m).unwrap(), id, "case {case}: mutation kept the id");
     }
 }
 
 /// Fixture ids were computed by the Python reference; the Rust canonicalizer must agree.
 #[test]
 fn fixture_ids_match_python_reference() {
-    for name in [
-        "beats_click_120",
-        "beats_ramp_90_150",
-        "structure_ABABCB",
-        "physics_default",
-    ] {
+    for name in ["beats_click_120", "beats_ramp_90_150", "structure_ABABCB", "physics_default"] {
         let v = load(&format!("corpus/fixtures/{name}.json"));
         assert_eq!(content_id(&v).unwrap(), v["id"].as_str().unwrap(), "{name}");
     }

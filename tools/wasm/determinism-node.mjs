@@ -28,3 +28,11 @@ if (vectorFails.length) {
   process.exit(1);
 }
 console.error('wasm: detcore vectors pass');
+
+if (process.env.MPE_BENCH) {
+  const n = 20_000_000;
+  const t0 = performance.now();
+  wasm.bench_physics(n);
+  const s = (performance.now() - t0) / 1000;
+  console.error(`wasm physics: ${(n / s / 1e6).toFixed(1)} M ticks/s (target >= 5)`);
+}
