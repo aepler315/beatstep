@@ -78,3 +78,27 @@ fn hazard_pit_is_lethal_not_softlock() {
     let graph = build_graph(&g, &p, &ReachParams::default());
     assert!(graph.lethal_exit.iter().all(|&l| l));
 }
+
+#[test]
+fn pit_that_can_jump_to_a_lethal_ledge_is_not_a_softlock() {
+    // Five-column pit with 3-tile walls; outside the walls is the void. The pit floor never reaches
+    // the goal, but the player can jump onto a wall top and fall off it to die and respawn
+    // (09 sec 6.3, 10 G4), so the pit floor is not a softlock.
+    let p = default_profile();
+    let mut g = Grid::new(40, 12, -4);
+    floor(&mut g, 10, 14, -1); // pit floor, standing at ty 0
+    for ty in -1..=2 {
+        for c in [8, 9, 15, 16] {
+            g.set(c, ty, SOLID); // walls, wall tops standing at ty 3
+        }
+    }
+    floor(&mut g, 34, 39, 5); // unreachable goal platform far to the right
+    let graph = build_graph(&g, &p, &ReachParams::default());
+    let pit = graph.segments.iter().position(|s| s.c0 == 10 && s.ty == 0).expect("pit floor");
+    let left = graph.segments.iter().position(|s| s.c0 == 8 && s.ty == 3).expect("left wall top");
+    let goal = graph.segments.iter().position(|s| s.c0 == 34).expect("goal");
+    assert!(graph.adj[pit].contains(&left), "pit -> wall top edge: {:?}", graph.adj);
+    assert!(!graph.lethal_exit[pit]);
+    assert!(graph.lethal_exit[left]);
+    assert!(graph.softlocks(pit, goal).is_empty(), "{:?}", graph.softlocks(pit, goal));
+}

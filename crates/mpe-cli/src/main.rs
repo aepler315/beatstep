@@ -1,5 +1,7 @@
 //! `mpe-cli`: native tools for tests, benchmarks and corpus work (spec 01 sec 5).
 
+mod fuzz;
+
 use mpe_core::selftest;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -11,6 +13,11 @@ commands:
   vectors <spec/vectors dir>              check the deterministic-core test vectors
   determinism-check <corpus-manifest>     print one 'kind name content_id' line per artifact
   bench-physics                           physics ticks per second on a sample level
+  ingest <audio file>                     decode to canonical PCM; print AudioMeta and PCM hashes
+  analyze <audio file> [out.json]         ingest + classic beat analysis; print the BeatArtifact
+  override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
+  fuzz-ingest <seconds> <seed> <out dir> <files...>
+                                          mutate the files and fuzz the decoder (ING-08)
   id <file.json>                          print the content id of a JSON artifact
   jcs <file.json>                         print the RFC 8785 canonical form of a JSON artifact
 ";
@@ -24,6 +31,34 @@ fn main() -> ExitCode {
             None => Err("determinism-check needs a corpus manifest path".into()),
         },
         Some("bench-physics") => cmd_bench_physics(),
+        Some("analyze") => match args.get(1) {
+            Some(p) => cmd_analyze(p, args.get(2)),
+            None => Err("analyze needs an audio file".into()),
+        },
+        Some("override") => match (args.get(1), args.get(2)) {
+            (Some(b), Some(o)) => read_json(Path::new(b)).and_then(|bv| {
+                read_json(Path::new(o)).map(|ov| {
+                    let r = mpe_beat::overrides::apply(&bv, &ov);
+                    println!("{}", serde_json::to_string_pretty(&r.value.unwrap_or(Value::Null)).unwrap())
+                })
+            }),
+            _ => Err("override needs a beats file and an override file".into()),
+        },
+        Some("ingest") => match args.get(1) {
+            Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}")).map(|b| {
+                println!("{}", serde_json::to_string_pretty(&mpe_ingest::ingest_report(&b, Some(p))).unwrap())
+            }),
+            None => Err("ingest needs an audio file".into()),
+        },
+        Some("fuzz-ingest") if args.len() >= 5 => match (args[1].parse(), args[2].parse()) {
+            (Ok(seconds), Ok(seed)) => fuzz::run(fuzz::Config {
+                seconds,
+                seed,
+                out_dir: PathBuf::from(&args[3]),
+                seeds: args[4..].iter().map(PathBuf::from).collect(),
+            }),
+            _ => Err("fuzz-ingest needs whole numbers for seconds and seed".into()),
+        },
         Some("id") => {
             one_json(&args).and_then(|v| mpe_core::content_id(&v).map_err(|e| e.to_string())).map(|s| println!("{s}"))
         }
@@ -95,22 +130,67 @@ fn cmd_vectors(dir: PathBuf) -> Result<(), String> {
     }
 }
 
-/// Manifest: `{ "items": [ { "id": "...", "kind": "fixture", "path": "relative/path.json" }, ... ] }`.
-/// Paths are relative to the manifest. Later milestones add audio items that run the full pipeline.
+/// Manifest: `{ "items": [ { "id": "...", "kind": "fixture" | "audio", "path": "relative/path",
+/// "sha256": "..." (audio, optional) }, ... ] }`. Paths are relative to the manifest. Fixture
+/// lines come first, then three lines per audio item (meta id, canonical PCM hash, beats id).
 fn cmd_determinism(manifest: &Path) -> Result<(), String> {
     let m = read_json(manifest)?;
     let base = manifest.parent().unwrap_or(Path::new("."));
     let mut fixtures = Vec::new();
+    let mut audio = Vec::new();
     for item in m["items"].as_array().ok_or("manifest needs an 'items' array")? {
         let id = item["id"].as_str().ok_or("item needs an 'id'")?;
         let path = item["path"].as_str().ok_or("item needs a 'path'")?;
         match item["kind"].as_str() {
             Some("fixture") => fixtures.push((id.to_string(), read_json(&base.join(path))?)),
-            other => return Err(format!("item {id}: unsupported kind {other:?} at this milestone")),
+            Some("audio") => {
+                let full = base.join(path);
+                let bytes = std::fs::read(&full).map_err(|e| {
+                    format!(
+                        "{}: {e} (generate gen/ with: python3 corpus/scripts/pulse.py corpus/gen --set determinism)",
+                        full.display()
+                    )
+                })?;
+                if let Some(want) = item["sha256"].as_str() {
+                    let got = mpe_core::sha256_hex(&bytes);
+                    if got != want {
+                        return Err(format!("{}: sha256 {got}, manifest says {want}", full.display()));
+                    }
+                }
+                audio.push((id.to_string(), bytes));
+            }
+            other => return Err(format!("item {id}: unsupported kind {other:?}")),
         }
     }
     for line in selftest::determinism_lines_with(module_lines(), &fixtures) {
         println!("{line}");
     }
+    for (id, bytes) in &audio {
+        for line in mpe_beat::selftest::audio_lines(id, bytes) {
+            println!("{line}");
+        }
+    }
     Ok(())
+}
+
+fn cmd_analyze(path: &str, out: Option<&String>) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let t0 = std::time::Instant::now();
+    let ing = mpe_ingest::ingest_bytes(&bytes, Some(path));
+    let t1 = t0.elapsed().as_secs_f64();
+    let Some(ing) = ing.value else {
+        return Err(format!("{path}: {}", serde_json::to_string(&ing.diags).unwrap()));
+    };
+    let r = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
+    let t2 = t0.elapsed().as_secs_f64() - t1;
+    let a = r.value.ok_or_else(|| format!("{path}: {}", serde_json::to_string(&r.diags).unwrap()))?;
+    eprintln!("{path}: decode {t1:.2} s, beats {t2:.2} s, tuning {:.1} cents", a.tuning_cents);
+    let text = serde_json::to_string(&a.artifact).unwrap();
+    match out {
+        Some(o) => std::fs::write(o, text).map_err(|e| format!("{o}: {e}")),
+        None => {
+            println!("{text}");
+            Ok(())
+        }
+    }
 }

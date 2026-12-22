@@ -32,9 +32,15 @@ banned = [
      "std float transcendental; use mpe_core::dmath"),
     (re.compile(r"\bf(32|64)::(sin|cos|exp|ln|log10|powf|atan2)\b"), "std float transcendental; use mpe_core::dmath"),
 ]
-for path in glob.glob(os.path.join(ROOT, "crates", "**", "*.rs"), recursive=True):
+# Our crates, plus the vendored symphonia decoders (patched by tools/vendor_symphonia.py to
+# call libm; this catches a re-vendor that forgot the patch).
+sources = glob.glob(os.path.join(ROOT, "crates", "**", "*.rs"), recursive=True)
+sources += glob.glob(os.path.join(ROOT, "vendor", "**", "*.rs"), recursive=True)
+allowed = {os.path.join("crates", "mpe-core", "src", "dmath.rs"),
+           os.path.join("vendor", "symphonia-core", "src", "detmath.rs")}
+for path in sorted(sources):
     rel = os.path.relpath(path, ROOT)
-    if rel.endswith(os.path.join("mpe-core", "src", "dmath.rs")):
+    if rel in allowed:
         continue
     for n, line in enumerate(open(path, encoding="utf-8"), 1):
         code = line.split("//", 1)[0]
