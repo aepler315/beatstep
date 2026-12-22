@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -423,19 +423,34 @@ async function play() {
   };
   state.stopSession = stop;
 
+  // A page hidden during a death fade holds the count-in until Resume, as a page hidden during
+  // play holds the song (13 sec 3.2, SPEC-NOTES 57y).
+  let respawnHeld = false;
   document.onvisibilitychange = () => {
-    if (document.hidden && game.playing()) {
+    if (!document.hidden) return;
+    const what = hiddenPause(game);
+    if (what === 'play') {
       game.pause(ctxNow(performance.now()));
       player.stop();
-      status('Paused. Press Resume.');
-      $('resume').disabled = false;
+    } else if (what === 'respawn') {
+      respawnHeld = true;
+    } else {
+      return;
     }
+    status('Paused. Press Resume.');
+    $('resume').disabled = false;
   };
   $('resume').onclick = () => {
     const at = ctx.currentTime + 0.1;
-    const s = game.pause(ctxNow(performance.now()));
-    game.start(at * 1e6, s);
-    player.start(s, at, assists.speed_permille);
+    if (respawnHeld) {
+      respawnHeld = false;
+      const s = game.respawn(at * 1e6);
+      player.start(s, at, assists.speed_permille);
+    } else {
+      const s = game.pause(ctxNow(performance.now()));
+      game.start(at * 1e6, s);
+      player.start(s, at, assists.speed_permille);
+    }
     $('resume').disabled = true;
     status('');
   };
@@ -469,7 +484,7 @@ async function play() {
         stop(`Cleared: grade ${rep.grade}.`, state.view ? state.view.sfx('goal') : null);
         return;
       }
-    } else if (game.waiting_for_respawn() && performance.now() >= fadeUntil) {
+    } else if (game.waiting_for_respawn() && !respawnHeld && performance.now() >= fadeUntil) {
       const at = ctx.currentTime + 0.05;
       const s = game.respawn(at * 1e6);
       player.start(s, at, assists.speed_permille);

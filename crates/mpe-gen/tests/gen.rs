@@ -1177,3 +1177,93 @@ fn no_action_before_the_runner_reaches_run_speed() {
     }
     assert!(acts > 0, "no actions, so this tests nothing");
 }
+
+/// GEN-10: a live level copies the studio level's actions as placed, not as planned (10 sec 7;
+/// SPEC-NOTES 95d). Geometry can place a planned action with another verb or height class, as a
+/// flat fallback, or not at all; the transfer copies only what the studio level holds.
+#[test]
+fn gen10_transfer_copies_the_placed_studio_actions() {
+    use mpe_gen::{generate, make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let bars = 96;
+    let (b, s) = (synth_beats(120, bars * 4, 11, &[]), synth_structure(bars * 4, "ABABCB", 1, &[]));
+    let (bid, sid) = (b["id"].as_str().unwrap().to_string(), s["id"].as_str().unwrap().to_string());
+    // A difficulty and seed where geometry changes some planned actions.
+    let mut found = None;
+    'search: for d in [5, 4, 3] {
+        for seed in 0..12u32 {
+            let params = GenParams::with(d, seed);
+            let inp = GenInput {
+                beats: &b,
+                beats_id: &bid,
+                structure: &s,
+                structure_id: &sid,
+                override_id: None,
+                physics: &p,
+                physics_id: &pid,
+                rules: &rules,
+                params: &params,
+                check_softlocks: true,
+                transfer: None,
+            };
+            let out = generate(&inp).value.unwrap();
+            let placed = out.plan.placed.clone().unwrap();
+            let changed = out
+                .plan
+                .actions
+                .iter()
+                .any(|a| !placed.iter().any(|x| x.p.tick == a.p.tick && (x.verb, x.class) == (a.verb, a.class)));
+            if changed {
+                found = Some((params, out));
+                break 'search;
+            }
+        }
+    }
+    let (params, studio) = found.expect("no studio level where geometry changed a planned action");
+    let pairs: Vec<Value> = (0..bars).map(|a| json!([a, a])).collect();
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": "1:1", "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"6".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio.plan,
+        reference_structure: &s,
+    };
+    // The live recording is the same music, so every studio point has a live point.
+    let inp = GenInput {
+        beats: &b,
+        beats_id: &bid,
+        structure: &s,
+        structure_id: &sid,
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+        transfer: Some(&tr),
+    };
+    let (plan_key, _) = mpe_gen::keys(&inp);
+    let live = make_plan(&inp, &plan_key);
+    let placed: std::collections::BTreeMap<(usize, u32), _> = studio
+        .plan
+        .placed
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|a| ((a.p.beat / 4, a.p.slot % 64), (a.verb, a.class)))
+        .collect();
+    let mut checked = 0;
+    for a in &live.actions {
+        if let Some(&w) = placed.get(&(a.p.beat / 4, a.p.slot % 64)) {
+            checked += 1;
+            assert_eq!((a.verb, a.class), w, "live action at beat {} copies the studio level's action", a.p.beat);
+        }
+    }
+    assert!(checked > 20, "too few comparable actions ({checked})");
+}
