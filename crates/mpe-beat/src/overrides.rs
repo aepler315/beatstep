@@ -93,7 +93,9 @@ fn tempo_halve(g: &mut Grid, phase: i64) {
 
 fn set_meter(g: &mut Grid, meter: i64, from_bar: i64) {
     let meter = meter.max(1);
-    let Some(&start) = g.down.get(from_bar.max(0) as usize) else { return };
+    // A bar past the downbeats is a no-op. The index is checked before it narrows to `usize`,
+    // which is 32 bits on wasm32: there `as usize` wrapped 2^32 to bar 0 (SPEC-NOTES 24m).
+    let Some(&start) = usize::try_from(from_bar.max(0)).ok().and_then(|i| g.down.get(i)) else { return };
     let mut d: Vec<i64> = g.down.iter().copied().filter(|&x| x < start).collect();
     let mut x = start;
     while x < g.beats.len() as i64 {
