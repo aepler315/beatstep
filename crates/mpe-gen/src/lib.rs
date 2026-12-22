@@ -125,7 +125,10 @@ impl Transfer<'_> {
             })
             .collect();
         let mut studio_bar: std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, _>> = Default::default();
-        for a in &self.reference_plan.actions {
+        // What the studio level holds: a planned action that geometry replaced or dropped was
+        // never in it (SPEC-NOTES 95d).
+        let studio_actions = self.reference_plan.placed.as_deref().unwrap_or(&self.reference_plan.actions);
+        for a in studio_actions {
             let at =
                 plan::bar_of(&starts, a.p.beat).zip(plan::bar_slot(&a.p, &starts, &self.reference_plan.beat_ticks));
             if let Some((b, s)) = at {
@@ -596,5 +599,17 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         level["inputs"]["reference_level_key"] = json!(t.reference_level_key);
     }
     let report = ver.report(&level_key, st.acts.len());
+    let mut plan = plan;
+    // A flat fallback is a jump at the same height: it is kept as a level-height gap, the
+    // move nearest it in the plan's verbs (SPEC-NOTES 95d).
+    plan.placed = Some(
+        st.acts
+            .iter()
+            .map(|a| {
+                let (verb, class) = if a.flat { (plan::Verb::Gap, plan::Class::Flat) } else { (a.verb, a.class) };
+                plan::Planned { verb, class, ..plan.actions[a.idx] }
+            })
+            .collect(),
+    );
     Outcome::ok(GenOutput { level, report, plan }, diags)
 }

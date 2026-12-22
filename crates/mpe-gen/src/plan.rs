@@ -383,6 +383,10 @@ pub struct Plan {
     pub motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
     /// With a transfer: `(actions copied from a studio action, actions in aligned bars)`.
     pub transferred: Option<(usize, usize)>,
+    /// The actions the level holds, once generated: those placed, with the verb and height
+    /// class they were placed with (a flat fallback as a level-height gap). A live level copies these from its
+    /// studio level, not the plan's (10 sec 7, SPEC-NOTES 95d). `None` in a plan not yet built.
+    pub placed: Option<Vec<Planned>>,
 }
 
 /// Everything the plan takes from the physics profile and the tile rules: `Δmin` (10 sec 3.3)
@@ -941,5 +945,6 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         end_tick,
         motifs,
         transferred: inp.transfer.map(|_| moved),
+        placed: None,
     }
 }
