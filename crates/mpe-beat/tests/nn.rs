@@ -337,3 +337,40 @@ fn negative_batch_norm_variances_are_refused_when_loading() {
     let e = with(v, 0, 0.0, Some((&g, f32::MAX))).err().expect("an infinite fold is refused");
     assert!(e.contains("finite"), "{e}");
 }
+
+/// Finite weights that load can still overflow on real audio: a stem batch-norm weight of
+/// `f32::MAX` over a variance of 1 turns a log-mel value above 1 into an infinity and NaN logits.
+/// The classic result is used, with `BEAT_NN_UNAVAILABLE`, instead of a dense beat grid
+/// (SPEC-NOTES 100e).
+#[test]
+fn non_finite_logits_fall_back_to_classic() {
+    let bytes = weights::random("tiny", TINY, 5);
+    let w = weights::Weights::parse(&bytes).unwrap();
+    let name = w.tensors.keys().find(|n| n.ends_with("stem.bn1d.weight")).expect("stem batch norm").clone();
+    let var = name.replace(".weight", ".running_var");
+    let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+        .tensors
+        .iter()
+        .map(|(n, t)| {
+            let mut d = t.data.clone();
+            if *n == name {
+                d.iter_mut().for_each(|x| *x = f32::MAX);
+            }
+            if *n == var {
+                d.iter_mut().for_each(|x| *x = 1.0);
+            }
+            (n.clone(), t.shape.clone(), d)
+        })
+        .collect();
+    let file = weights::Weights::write("overflow", w.header["hparams"].clone(), &tensors);
+    let m = nn::BeatThis::from_weights(&weights::Weights::parse(&file).unwrap()).expect("finite weights load");
+    let a = audio(clicks(8.0, 120.0));
+    let act = nn::activations(&m, &a.pcm);
+    assert!(act.beat.iter().any(|v| !v.is_finite()), "the logits overflow");
+    let classic = analyze_beats(&a, &BeatParams::default()).value.unwrap().artifact;
+    let r = analyze_beats_with(&a, &BeatParams { tier: Tier::Neural }, Some(&m));
+    assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
+    let art = r.value.expect("classic result").artifact;
+    assert_eq!(art["tier"], "classic");
+    assert_eq!(art["beats"], classic["beats"]);
+}

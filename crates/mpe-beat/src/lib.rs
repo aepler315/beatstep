@@ -145,7 +145,7 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
 /// the neural tier without a model falls back to classic with `BEAT_NN_UNAVAILABLE`.
 pub fn analyze_beats_with(a: &CanonicalAudio, p: &BeatParams, model: Option<&nn::BeatThis>) -> Outcome<Analysis> {
     let mut diags = Diagnostics::new();
-    let model = if p.tier == Tier::Neural { model } else { None };
+    let mut model = if p.tier == Tier::Neural { model } else { None };
     if p.tier == Tier::Neural && model.is_none() {
         diags.push(Diag::info(
             "BEAT_NN_UNAVAILABLE",
@@ -167,8 +167,21 @@ pub fn analyze_beats_with(a: &CanonicalAudio, p: &BeatParams, model: Option<&nn:
     // The neural tier is skipped too, so both tiers give the same free play.
     let silent = mpe_ingest::is_silent(&a.pcm);
     let mut nn_feat: Option<Vec<f64>> = None;
-    if let Some(m) = model.filter(|_| !silent) {
-        let act = nn::activations(m, &a.pcm);
+    // Finite weights can still overflow on some audio. Logits that are not all finite would pass
+    // peak picking as a dense grid, so the classic result is used instead (SPEC-NOTES 100e).
+    let act = model.filter(|_| !silent).map(|m| nn::activations(m, &a.pcm));
+    let act = match act {
+        Some(x) if !x.beat.iter().chain(&x.downbeat).all(|v| v.is_finite()) => {
+            diags.push(Diag::warning(
+                "BEAT_NN_UNAVAILABLE",
+                "Better beat detection gave unusable results for this song, so the standard detector was used.",
+            ));
+            model = None;
+            None
+        }
+        x => x,
+    };
+    if let Some(act) = act {
         let nb = nn::beats_from(&act);
         beats = nb.beats;
         conf = nb.confidence;
