@@ -199,6 +199,17 @@ export function begin(game, player, s0, atS, speedPermille, hidden) {
 }
 
 /**
+ * What hiding the page pauses (13 sec 3.2): `'play'` while the song plays, `'respawn'` during a
+ * death fade, whose count-in would otherwise start on its own on the hidden page
+ * (SPEC-NOTES 57y), and `null` when nothing runs. Either pause waits for Resume.
+ */
+export function hiddenPause(game) {
+  if (game.playing()) return 'play';
+  if (game.waiting_for_respawn()) return 'respawn';
+  return null;
+}
+
+/**
  * `fn` that runs one call at a time: a call while one is still running is ignored and returns
  * `undefined`. `busy(true)` and `busy(false)` bracket each run, e.g. to disable a button.
  * Used for the tap test, which a second press would run twice over itself (SPEC-NOTES 57k).

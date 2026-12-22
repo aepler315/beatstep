@@ -206,7 +206,7 @@ pub fn decode_capped(bytes: &[u8], ext_hint: Option<&str>, max_samples: u64) -> 
 
     let mut pcm = SourcePcm { rate, channels, data };
     if container == "mp4" {
-        if let Some((delay, total)) = mp4_gapless(bytes, track_id) {
+        if let Some((delay, total)) = mp4_gapless(bytes, track_id, rate) {
             gapless = true;
             trimmed = trimmed.saturating_add(apply_gapless(&mut pcm, delay, total));
         }
@@ -295,9 +295,11 @@ fn find_path<'a>(b: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
     None
 }
 
-/// `(encoder delay, original length)` from `iTunSMPB`, else from the edit list of the `trak`
-/// whose `tkhd` track id is `track_id` (the audio track being decoded).
-pub fn mp4_gapless(bytes: &[u8], track_id: u32) -> Option<(u64, Option<u64>)> {
+/// `(encoder delay, original length)` in frames at `rate` (the decoded sample rate), from
+/// `iTunSMPB`, else from the edit list of the `trak` whose `tkhd` track id is `track_id` (the
+/// audio track being decoded). Edit-list times are in the track's media timescale, which need
+/// not be the sample rate, so they are converted to frames (SPEC-NOTES 24n).
+pub fn mp4_gapless(bytes: &[u8], track_id: u32, rate: u32) -> Option<(u64, Option<u64>)> {
     if let Some(v) = itunsmpb(bytes) {
         return Some(v);
     }
@@ -328,8 +330,10 @@ pub fn mp4_gapless(bytes: &[u8], track_id: u32) -> Option<(u64, Option<u64>)> {
                 if media_time == 0 {
                     return None;
                 }
-                let total = (seg as u128 * media_ts as u128 / movie_ts.max(1) as u128) as u64;
-                return Some((media_time as u64, if total > 0 { Some(total) } else { None }));
+                // movie timescale -> media timescale -> frames at the decoded rate
+                let to_frames = |v: u128| u64::try_from(v * rate as u128 / media_ts.max(1) as u128).unwrap_or(u64::MAX);
+                let total = to_frames(seg as u128 * media_ts as u128 / movie_ts.max(1) as u128);
+                return Some((to_frames(media_time as u128), if total > 0 { Some(total) } else { None }));
             }
         }
     }
@@ -418,10 +422,21 @@ mod tests {
         // Video (id 1, 90 kHz) before audio (id 2, 44.1 kHz); one second of movie time.
         let audio = trak(2, 44_100, 1000, 2112);
         let m = movie(&[trak(1, 90_000, 1000, 0), audio.clone()]);
-        assert_eq!(mp4_gapless(&m, 2), Some((2112, Some(44_100))));
+        assert_eq!(mp4_gapless(&m, 2, 44_100), Some((2112, Some(44_100))));
         let m = movie(&[trak(1, 90_000, 1000, 3000), audio]);
-        assert_eq!(mp4_gapless(&m, 2), Some((2112, Some(44_100))));
-        assert_eq!(mp4_gapless(&m, 7), None, "no such track");
+        assert_eq!(mp4_gapless(&m, 2, 44_100), Some((2112, Some(44_100))));
+        assert_eq!(mp4_gapless(&m, 7, 44_100), None, "no such track");
+    }
+
+    #[test]
+    fn gapless_edit_list_times_are_converted_to_frames() {
+        // 48 kHz audio in a 1 kHz media timescale: 50 ticks of priming are 2 400 frames, and one
+        // second of movie time is 48 000 frames, not 50 and 1 000.
+        let m = movie(&[trak(1, 1000, 1000, 50)]);
+        assert_eq!(mp4_gapless(&m, 1, 48_000), Some((2400, Some(48_000))));
+        // a media timescale twice the sample rate halves both
+        let m = movie(&[trak(1, 88_200, 1000, 4224)]);
+        assert_eq!(mp4_gapless(&m, 1, 44_100), Some((2112, Some(44_100))));
     }
 
     #[test]
@@ -447,6 +462,6 @@ mod tests {
         b.extend_from_slice(b"junk");
         b.extend_from_slice(&u64::MAX.to_be_bytes());
         assert_eq!(boxes(&b).len(), 1);
-        assert_eq!(mp4_gapless(&b, 1), None);
+        assert_eq!(mp4_gapless(&b, 1, 44_100), None);
     }
 }
