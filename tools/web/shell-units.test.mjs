@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, begin, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, begin, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -781,6 +781,14 @@ await check('only the newest of two overlapping tileset picks counts', async () 
   // A finishes reading after B: A is dropped, B still counts
   assert.equal(a(), false);
   assert.equal(b(), true);
+});
+
+await check('hiding the page during a death fade holds the respawn', async () => {
+  const g = (playing, waiting) => ({ playing: () => playing, waiting_for_respawn: () => waiting });
+  assert.equal(hiddenPause(g(true, false)), 'play');
+  // dead: the game is paused for the fade, so the play pause did not apply before
+  assert.equal(hiddenPause(g(false, true)), 'respawn');
+  assert.equal(hiddenPause(g(false, false)), null, 'paused already or finished: nothing to hold');
 });
 
 console.log(`shell units: ${checks} checks passed`);

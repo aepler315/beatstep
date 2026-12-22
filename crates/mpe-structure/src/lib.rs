@@ -16,6 +16,12 @@ use serde_json::{json, Value};
 pub const STRUCTURE_VERSION: &str = "mpe-structure/1.0.0";
 /// Bars in a song below which it is one section (06 sec 6).
 pub const SHORT_BARS: usize = 8;
+/// Most bars the bar-by-bar comparison takes: its two `n × n` matrices of `f64` (the SSM and its
+/// prefix sums) then need about 256 MiB. A longer song gets fixed sections instead of running
+/// out of wasm32 memory (SPEC-NOTES 68f).
+pub const MAX_SSM_BARS: usize = 4096;
+/// Bars per section when a song is too long to compare bar by bar: 8 phrases of 4 bars.
+pub const LONG_SECTION_BARS: usize = 32;
 pub const MAX_METER: usize = 16;
 
 fn ints(v: &Value) -> Vec<i64> {
@@ -99,6 +105,9 @@ pub fn analyze_model(f: &Features, pcm: &[f32], beats: &[i64], downbeats: &[i64]
         return Model { bars, phrases: vec![], sections: vec![], evidence: vec![], sigma: vec![], bar_vectors: vec![] };
     }
     let v = features::bar_vectors(f, pcm, beats, &bars);
+    if k > MAX_SSM_BARS {
+        return long_song_model(bars, v, diags);
+    }
     let s = ssm::ssm(&v);
     let e = ssm::evidence(&s);
     if k < SHORT_BARS {
@@ -125,6 +134,62 @@ pub fn analyze_model(f: &Features, pcm: &[f32], beats: &[i64], downbeats: &[i64]
         bar_vectors: v,
     };
     m.sigma = segment::sigma_matrix(&section_spans(&m), &m.bar_vectors);
+    let cl = segment::cluster(&m.sigma, segment::THETA);
+    for (sec, c) in m.sections.iter_mut().zip(cl) {
+        sec.2 = c;
+    }
+    m
+}
+
+/// A song with more than `MAX_SSM_BARS` bars: phrases of 4 bars, sections of
+/// `LONG_SECTION_BARS` (the last takes the rest), no boundary evidence, and labels from the σ
+/// between section mean vectors, which needs memory linear in the bars (SPEC-NOTES 68f).
+fn long_song_model(bars: Vec<(usize, usize)>, v: Vec<[f64; features::DIM]>, diags: &mut Diagnostics) -> Model {
+    let k = bars.len();
+    diags.push(Diag::warning(
+        "STR_TOO_LONG",
+        format!(
+            "This song has more than {MAX_SSM_BARS} bars, too many to compare bar by bar, so its sections are every {LONG_SECTION_BARS} bars."
+        ),
+    ));
+    let phrases: Vec<(usize, usize)> = (0..k).step_by(4).map(|b| (b, 4.min(k - b))).collect();
+    let per = LONG_SECTION_BARS / 4;
+    let np = phrases.len();
+    let mut m = Model {
+        bars,
+        phrases,
+        sections: (0..np).step_by(per).map(|p| (p, per.min(np - p), 0, None)).collect(),
+        evidence: vec![0.0; k],
+        sigma: vec![],
+        bar_vectors: vec![],
+    };
+    let means: Vec<[f64; features::DIM]> = section_spans(&m)
+        .iter()
+        .map(|&(a, n)| {
+            let mut s = [0.0; features::DIM];
+            for x in &v[a..a + n] {
+                for (t, y) in s.iter_mut().zip(x) {
+                    *t += y;
+                }
+            }
+            s.iter_mut().for_each(|t| *t /= n.max(1) as f64);
+            s
+        })
+        .collect();
+    let norms: Vec<f64> = means.iter().map(ssm::norm).collect();
+    m.sigma = (0..means.len())
+        .map(|i| {
+            (0..means.len())
+                .map(|j| {
+                    if i == j {
+                        1.0
+                    } else {
+                        (ssm::cos_shift(&means[i], norms[i], &means[j], norms[j], 0) + 1.0) / 2.0
+                    }
+                })
+                .collect()
+        })
+        .collect();
     let cl = segment::cluster(&m.sigma, segment::THETA);
     for (sec, c) in m.sections.iter_mut().zip(cl) {
         sec.2 = c;
@@ -520,6 +585,30 @@ mod tests {
         same.sigma = before.clone();
         apply_ops(&mut same, &[json!({"op": "move_section_boundary", "section": 1, "bars": 0})], &mut diags);
         assert_eq!(same.sigma, before);
+    }
+
+    #[test]
+    fn a_song_past_the_bar_limit_gets_fixed_sections_without_the_ssm() {
+        // 5 000 bars alternating between two kinds of 32-bar section
+        let k = 5000;
+        let a: [f64; features::DIM] = std::array::from_fn(|i| if i % 2 == 0 { 1.0 } else { 0.1 });
+        let b: [f64; features::DIM] = std::array::from_fn(|i| if i % 2 == 1 { 1.0 } else { 0.1 });
+        let v: Vec<_> = (0..k).map(|bar| if (bar / LONG_SECTION_BARS).is_multiple_of(2) { a } else { b }).collect();
+        let bars: Vec<(usize, usize)> = (0..k).map(|bar| (4 * bar, 4)).collect();
+        let mut diags = Diagnostics::new();
+        let m = long_song_model(bars, v, &mut diags);
+        assert!(diags.iter().any(|d| d.code == "STR_TOO_LONG"));
+        assert_eq!(m.phrases.len(), 1250);
+        assert_eq!(m.sections.len(), k.div_ceil(LONG_SECTION_BARS));
+        assert_eq!(section_spans(&m).last(), Some(&(4992, 8)), "the last section takes the rest");
+        assert_eq!(m.sigma.len(), m.sections.len());
+        let clusters: std::collections::BTreeSet<usize> = m.sections.iter().map(|s| s.2).collect();
+        assert_eq!(clusters.len(), 2, "the two kinds of section get two labels");
+        assert_eq!(m.sections[0].2, m.sections[2].2);
+        assert_ne!(m.sections[0].2, m.sections[1].2);
+        let beats = json!({"id": "beats", "beats": (0..4 * k as i64).collect::<Vec<_>>()});
+        let art = assemble(&m, &beats, 4 * k as i64 * 11_025, &mut diags);
+        check(&art).unwrap();
     }
 
     #[test]

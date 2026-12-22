@@ -5,7 +5,7 @@
 // whole origin: only caches named with this prefix are Beatstep's, and only those are cleaned up
 // when a new version takes over (SPEC-NOTES 57u).
 const PREFIX = 'beatstep-shell-';
-const CACHE = 'beatstep-shell-2ae7aae0a06f';
+const CACHE = 'beatstep-shell-29c645e87955';
 const SHELL = [
   './',
   'index.html',
