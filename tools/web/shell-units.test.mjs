@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, begin, cueLevel, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -751,6 +751,36 @@ await check('the service worker deletes only old Beatstep caches', async () => {
   handlers.activate({ waitUntil: (p) => (done = p) });
   await done;
   assert.deepEqual(deleted, ['beatstep-shell-old1'], `kept the current ${current} and every cache that is not the shell's`);
+});
+
+await check('a session that starts on a hidden page waits for Resume', async () => {
+  const fakeGame = () => {
+    const g = { anchor: null, paused: 0, calls: [] };
+    g.start = (c, s) => { g.calls.push('start'); g.anchor = [c, s]; };
+    g.pause = (c) => { g.calls.push('pause'); if (g.anchor) { g.paused = g.anchor[1] + (c - g.anchor[0]); g.anchor = null; } return g.paused; };
+    return g;
+  };
+  const fakePlayer = () => ({ started: [], start(s, at, sp) { this.started.push([s, at, sp]); } });
+  const g = fakeGame();
+  const p = fakePlayer();
+  assert.equal(begin(g, p, 2_000_000, 5.15, 1000, true), false);
+  assert.deepEqual(p.started, [], 'no audio on a hidden page');
+  assert.equal(g.anchor, null, 'the game is paused');
+  assert.equal(g.paused, 2_000_000, 'at the song start, so Resume plays from there');
+  const g2 = fakeGame();
+  const p2 = fakePlayer();
+  assert.equal(begin(g2, p2, 2_000_000, 5.15, 750, false), true);
+  assert.deepEqual(p2.started, [[2_000_000, 5.15, 750]]);
+  assert.deepEqual(g2.anchor, [5.15e6, 2_000_000]);
+});
+
+await check('only the newest of two overlapping tileset picks counts', async () => {
+  const pick = latest();
+  const a = pick();
+  const b = pick();
+  // A finishes reading after B: A is dropped, B still counts
+  assert.equal(a(), false);
+  assert.equal(b(), true);
 });
 
 console.log(`shell units: ${checks} checks passed`);
