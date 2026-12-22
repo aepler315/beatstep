@@ -123,6 +123,22 @@ pub fn sim<W: Tiles>(p: &PhysicsProfile, w: &W, mut b: Body, from: i64, to: i64,
     b
 }
 
+/// Ticks after the release of a press within which a jump from `b` has landed or fallen past the
+/// kill plane of `w`: at most the full rise, then a fall from no higher than `jump_velocity` per
+/// rising tick above `b` to the kill plane, at `max_fall` once `gravity_down` has reached it. An
+/// upper bound, so slow-falling profiles are checked through their real landing
+/// (SPEC-NOTES 34q).
+pub fn flight_bound<W: Tiles>(p: &PhysicsProfile, w: &W, b: &Body) -> i64 {
+    let rise = mpe_physics::full_hold_ticks(p) as i128;
+    let v = (p.jump_velocity as i128).max(0);
+    let gd = (p.gravity_down as i128).max(1);
+    let m = (p.max_fall as i128).max(1);
+    let fall = v * rise + (b.y as i128 - w.kill_y() as i128).max(0);
+    let accel = (m + gd - 1) / gd;
+    let t = rise + accel + (fall + m - 1) / m + 2;
+    t.min(i64::MAX as i128 / 4) as i64
+}
+
 /// One run of the window sweep: from `b0` at `t0`, press at `t + off` for `hold` ticks, until the
 /// first landing after a takeoff.
 pub fn run_jump<W: Tiles>(p: &PhysicsProfile, w: &W, b0: Body, t0: i64, t: i64, pr: Probe) -> RunEnd {
@@ -130,7 +146,7 @@ pub fn run_jump<W: Tiles>(p: &PhysicsProfile, w: &W, b0: Body, t0: i64, t: i64, 
     let ps = t + pr.off;
     let pe = ps + pr.hold as i64;
     let mut took_off = false;
-    let end = pe.max(t0) + 600;
+    let end = (pe.max(t0) + 600).max(pe + flight_bound(p, w, &b0));
     let mut k = t0;
     while k < end {
         let jump = k >= ps && k < pe;
@@ -174,7 +190,7 @@ pub fn run_chain<W: Tiles>(
     // 0: before the previous action leaves the ground, 1: in its flight, 2: back down, 3: this
     // jump in the air.
     let mut phase = 0;
-    let end = pe.max(t_prev) + 1200;
+    let end = (pe.max(t_prev) + 1200).max(pe + flight_bound(p, w, &pre));
     let mut k = t_prev;
     while k < end {
         let jump = (k >= q.0 && k < q.1) || (k >= ps && k < pe);
