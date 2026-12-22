@@ -38,11 +38,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # aarch64-apple-darwin runs on macos-14. macOS minutes count 10x against a private repo's free
+        # aarch64-apple-darwin runs on macos-26. macOS minutes count 10x against a private repo's free
         # Actions quota, so that leg runs on pushes to main, the weekly schedule and manual runs, not on PRs.
         include: ${{ fromJSON(github.event_name == 'pull_request'
           && '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]'
-          || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"macos-14","target":"aarch64-apple-darwin"}]') }}
+          || '[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"os":"macos-26","target":"aarch64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
