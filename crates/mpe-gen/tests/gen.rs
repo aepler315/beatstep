@@ -1267,3 +1267,41 @@ fn gen10_transfer_copies_the_placed_studio_actions() {
     }
     assert!(checked > 20, "too few comparable actions ({checked})");
 }
+
+/// A slow-falling accepted profile (gravity 10 up and 5 down, a 120-tile jump: a full hold of
+/// about 1 200 ticks) lands a full-hold jump some 3 000 ticks after the press. The sweep follows
+/// it to the landing instead of stopping 600 ticks after the release (SPEC-NOTES 34q).
+#[test]
+fn a_slow_falling_jump_is_followed_to_its_landing() {
+    use mpe_gen::geom::{flight_bound, run_jump, Probe, RunEnd};
+    use mpe_physics::{Body, Tiles, U};
+    struct Floor;
+    impl Tiles for Floor {
+        fn tile(&self, _tx: i64, ty: i64) -> u8 {
+            if ty < mpe_gen::world::FLOOR_TY {
+                mpe_core::grid::SOLID
+            } else {
+                0
+            }
+        }
+        fn kill_y(&self) -> i64 {
+            (mpe_gen::world::FLOOR_TY - 4) * U
+        }
+    }
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.gravity_up_tps2 = "10".into();
+    spec.gravity_down_tps2 = "5".into();
+    spec.jump_height_tiles = "120".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    let full = mpe_physics::full_hold_ticks(&p);
+    assert!(full > 1000 && full < mpe_gen::MAX_FULL_HOLD_TICKS, "{full}");
+    let b0 = Body::new(mpe_gen::SPAWN_X, mpe_gen::world::FLOOR_TY * U, true);
+    match run_jump(&p, &Floor, b0, 0, 10, Probe { off: 0, hold: full }) {
+        RunEnd::Landed { tick, ty, .. } => {
+            assert_eq!(ty, mpe_gen::world::FLOOR_TY);
+            assert!(tick - 10 > full as i64 + 600, "lands after the old cut-off: {tick}");
+            assert!(tick - 10 <= full as i64 + flight_bound(&p, &Floor, &b0), "within the bound: {tick}");
+        }
+        e => panic!("{e:?}"),
+    }
+}
