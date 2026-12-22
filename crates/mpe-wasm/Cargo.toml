@@ -1,0 +1,14 @@
+[package]
+name = "mpe-wasm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "wasm-bindgen facade over the engine for the browser and the Node determinism harness"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mpe-core.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "=0.2.130"

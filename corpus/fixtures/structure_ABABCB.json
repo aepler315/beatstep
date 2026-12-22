@@ -1,0 +1,330 @@
+{
+ "bars": [
+  {
+   "meter": 4,
+   "start_beat": 0
+  },
+  {
+   "meter": 4,
+   "start_beat": 4
+  },
+  {
+   "meter": 4,
+   "start_beat": 8
+  },
+  {
+   "meter": 4,
+   "start_beat": 12
+  },
+  {
+   "meter": 4,
+   "start_beat": 16
+  },
+  {
+   "meter": 4,
+   "start_beat": 20
+  },
+  {
+   "meter": 4,
+   "start_beat": 24
+  },
+  {
+   "meter": 4,
+   "start_beat": 28
+  },
+  {
+   "meter": 4,
+   "start_beat": 32
+  },
+  {
+   "meter": 4,
+   "start_beat": 36
+  },
+  {
+   "meter": 4,
+   "start_beat": 40
+  },
+  {
+   "meter": 4,
+   "start_beat": 44
+  },
+  {
+   "meter": 4,
+   "start_beat": 48
+  },
+  {
+   "meter": 4,
+   "start_beat": 52
+  },
+  {
+   "meter": 4,
+   "start_beat": 56
+  },
+  {
+   "meter": 4,
+   "start_beat": 60
+  },
+  {
+   "meter": 4,
+   "start_beat": 64
+  },
+  {
+   "meter": 4,
+   "start_beat": 68
+  },
+  {
+   "meter": 4,
+   "start_beat": 72
+  },
+  {
+   "meter": 4,
+   "start_beat": 76
+  },
+  {
+   "meter": 4,
+   "start_beat": 80
+  },
+  {
+   "meter": 4,
+   "start_beat": 84
+  },
+  {
+   "meter": 4,
+   "start_beat": 88
+  },
+  {
+   "meter": 4,
+   "start_beat": 92
+  },
+  {
+   "meter": 4,
+   "start_beat": 96
+  },
+  {
+   "meter": 4,
+   "start_beat": 100
+  },
+  {
+   "meter": 4,
+   "start_beat": 104
+  },
+  {
+   "meter": 4,
+   "start_beat": 108
+  },
+  {
+   "meter": 4,
+   "start_beat": 112
+  },
+  {
+   "meter": 4,
+   "start_beat": 116
+  },
+  {
+   "meter": 4,
+   "start_beat": 120
+  },
+  {
+   "meter": 4,
+   "start_beat": 124
+  },
+  {
+   "meter": 4,
+   "start_beat": 128
+  },
+  {
+   "meter": 4,
+   "start_beat": 132
+  },
+  {
+   "meter": 4,
+   "start_beat": 136
+  },
+  {
+   "meter": 4,
+   "start_beat": 140
+  },
+  {
+   "meter": 4,
+   "start_beat": 144
+  },
+  {
+   "meter": 4,
+   "start_beat": 148
+  },
+  {
+   "meter": 4,
+   "start_beat": 152
+  },
+  {
+   "meter": 4,
+   "start_beat": 156
+  },
+  {
+   "meter": 4,
+   "start_beat": 160
+  },
+  {
+   "meter": 4,
+   "start_beat": 164
+  },
+  {
+   "meter": 4,
+   "start_beat": 168
+  },
+  {
+   "meter": 4,
+   "start_beat": 172
+  },
+  {
+   "meter": 4,
+   "start_beat": 176
+  },
+  {
+   "meter": 4,
+   "start_beat": 180
+  },
+  {
+   "meter": 4,
+   "start_beat": 184
+  },
+  {
+   "meter": 4,
+   "start_beat": 188
+  }
+ ],
+ "beats_id": "sha256:a83b845629a537fd4b6544dc6cd9c2b9916cc62e6b1d018d9e94a508400dcd2f",
+ "diagnostics": [],
+ "id": "sha256:44a07f0d5498bbdaf6e60fbda9204a089277e0025b358a90d03401ce6a6edde0",
+ "label_similarity": [
+  [
+   1000,
+   220,
+   310
+  ],
+  [
+   220,
+   1000,
+   260
+  ],
+  [
+   310,
+   260,
+   1000
+  ]
+ ],
+ "phrases": [
+  {
+   "bars": 4,
+   "start_bar": 0
+  },
+  {
+   "bars": 4,
+   "start_bar": 4
+  },
+  {
+   "bars": 4,
+   "start_bar": 8
+  },
+  {
+   "bars": 4,
+   "start_bar": 12
+  },
+  {
+   "bars": 4,
+   "start_bar": 16
+  },
+  {
+   "bars": 4,
+   "start_bar": 20
+  },
+  {
+   "bars": 4,
+   "start_bar": 24
+  },
+  {
+   "bars": 4,
+   "start_bar": 28
+  },
+  {
+   "bars": 4,
+   "start_bar": 32
+  },
+  {
+   "bars": 4,
+   "start_bar": 36
+  },
+  {
+   "bars": 4,
+   "start_bar": 40
+  },
+  {
+   "bars": 4,
+   "start_bar": 44
+  }
+ ],
+ "schema": "mpe.structure/1",
+ "sections": [
+  {
+   "boundary_strength": 1000,
+   "function_guess": "verse",
+   "intensity": 420,
+   "label": "A",
+   "label_index": 0,
+   "phrases": 2,
+   "repeat_index": 0,
+   "start_phrase": 0
+  },
+  {
+   "boundary_strength": 850,
+   "function_guess": "chorus",
+   "intensity": 780,
+   "label": "B",
+   "label_index": 1,
+   "phrases": 2,
+   "repeat_index": 0,
+   "start_phrase": 2
+  },
+  {
+   "boundary_strength": 850,
+   "function_guess": "verse",
+   "intensity": 420,
+   "label": "A",
+   "label_index": 0,
+   "phrases": 2,
+   "repeat_index": 1,
+   "start_phrase": 4
+  },
+  {
+   "boundary_strength": 850,
+   "function_guess": "chorus",
+   "intensity": 780,
+   "label": "B",
+   "label_index": 1,
+   "phrases": 2,
+   "repeat_index": 1,
+   "start_phrase": 6
+  },
+  {
+   "boundary_strength": 850,
+   "function_guess": "bridge",
+   "intensity": 560,
+   "label": "C",
+   "label_index": 2,
+   "phrases": 2,
+   "repeat_index": 0,
+   "start_phrase": 8
+  },
+  {
+   "boundary_strength": 850,
+   "function_guess": "chorus",
+   "intensity": 780,
+   "label": "B",
+   "label_index": 1,
+   "phrases": 2,
+   "repeat_index": 2,
+   "start_phrase": 10
+  }
+ ],
+ "version": "fixture-synth/1.0.0"
+}

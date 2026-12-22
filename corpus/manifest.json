@@ -1,0 +1,9 @@
+{
+  "note": "Determinism corpus (spec 14 sec 2.7). M0 holds the hand-built fixtures; audio items are added from M1 on.",
+  "items": [
+    { "id": "beats_click_120", "kind": "fixture", "path": "fixtures/beats_click_120.json" },
+    { "id": "beats_ramp_90_150", "kind": "fixture", "path": "fixtures/beats_ramp_90_150.json" },
+    { "id": "structure_ABABCB", "kind": "fixture", "path": "fixtures/structure_ABABCB.json" },
+    { "id": "physics_default", "kind": "fixture", "path": "fixtures/physics_default.json" }
+  ]
+}

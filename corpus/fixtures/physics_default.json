@@ -1,0 +1,20 @@
+{
+ "air_accel": 68,
+ "air_jumps": 0,
+ "coyote_ticks": 19,
+ "gravity_down": 82,
+ "gravity_release": 165,
+ "gravity_up": 55,
+ "ground_accel": 137,
+ "ground_decel": 182,
+ "hitbox_h": 98304,
+ "hitbox_w": 49152,
+ "id": "sha256:1a9fd094b0ff8c5c1d72e51214cb5f2c999d70d8777bca33e8076c07d4ad9a31",
+ "jump_buffer_ticks": 24,
+ "jump_velocity": 5051,
+ "max_fall": 5461,
+ "run_speed": 2185,
+ "schema": "mpe.physics/1",
+ "tick_hz": 240,
+ "units_per_tile": 65536
+}
