@@ -412,10 +412,12 @@ async function useTileset(r, current) {
   // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
   // as in a shared level with hazards on a tileset that allows none
   if (state.defaultTileset) state.view.fill_missing_roles(state.defaultTileset);
-  state.renderer = new Renderer($('screen'), state.view);
-  await state.renderer.load();
-  // A later pick took over while the art loaded; it installs and generates for itself.
-  if (!current()) return;
+  const renderer = new Renderer($('screen'), state.view);
+  state.renderer = renderer;
+  await renderer.load();
+  // A later pick that installed meanwhile generates for itself. One that is still loading, or
+  // that failed, leaves this tileset in place, so its level is generated (SPEC-NOTES 57z).
+  if (state.renderer !== renderer) return;
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);
   if (state.song) await generate();
 }
