@@ -182,6 +182,23 @@ export function startUp(ctx) {
 }
 
 /**
+ * Starts a session's game at song time `s0`, heard from context time `atS` (seconds). On a
+ * hidden page the game starts paused at `s0` and the audio is not started, as when the page is
+ * hidden during play, so the song waits for Resume (13 sec 3.2, SPEC-NOTES 57w): browsers that
+ * stop animation frames on hidden pages would otherwise play music with no game running.
+ * Returns whether the audio started.
+ */
+export function begin(game, player, s0, atS, speedPermille, hidden) {
+  game.start(atS * 1e6, s0);
+  if (hidden) {
+    game.pause(atS * 1e6);
+    return false;
+  }
+  player.start(s0, atS, speedPermille);
+  return true;
+}
+
+/**
  * `fn` that runs one call at a time: a call while one is still running is ignored and returns
  * `undefined`. `busy(true)` and `busy(false)` bracket each run, e.g. to disable a button.
  * Used for the tap test, which a second press would run twice over itself (SPEC-NOTES 57k).
@@ -204,7 +221,8 @@ export function exclusive(fn, busy = () => {}) {
 /**
  * Tracks which of a run of requests is the newest: each call starts one and returns a check
  * that stays true until a later call. Used for song picks, so a slow read or analysis of an
- * earlier file cannot replace a later one (SPEC-NOTES 57m).
+ * earlier file cannot replace a later one (SPEC-NOTES 57m), and for tileset picks, so a file or
+ * URL that finishes loading after a later pick is not installed (SPEC-NOTES 57x).
  */
 // The worker replaces its one track with every file it decodes, also one whose pick a later pick
 // overtook (SPEC-NOTES 57s). A song analysed before that track revision can no longer be read.
