@@ -18,8 +18,8 @@ pub fn prior(tau: f64) -> f64 {
 }
 
 /// Window start frames. A song shorter than one window gets one window over all of it. When
-/// the hop leaves frames after the last window, one more window ends on the last frame, so the
-/// tail (up to two seconds) counts for energy and tempo (SPEC-NOTES 24j).
+/// the hop leaves frames after the last window, one more window ends on the last frame.
+/// [`analyze_windows`] decides whether that one is used (SPEC-NOTES 24j).
 pub fn windows(nf: usize) -> Vec<(usize, usize)> {
     if nf <= WIN {
         return vec![(0, nf)];
@@ -59,6 +59,22 @@ pub fn acf(o: &[f32], (s, e): (usize, usize)) -> Option<Vec<f32>> {
     Some(a)
 }
 
+/// Windows and their autocorrelations. The window ending on the last frame overlaps the one
+/// before it, so averaging it in would count the end of the song twice and pull the global tempo
+/// toward it. It is kept only when no regular window has energy (SPEC-NOTES 24j).
+#[allow(clippy::type_complexity)]
+fn analyze_windows(o: &[f32]) -> (Vec<(usize, usize)>, Vec<Option<Vec<f32>>>) {
+    let mut wins = windows(o.len());
+    let regular = wins.iter().take_while(|&&(s, _)| s % WIN_HOP == 0).count();
+    let mut acfs: Vec<Option<Vec<f32>>> = wins[..regular].iter().map(|&w| acf(o, w)).collect();
+    if acfs.iter().any(Option::is_some) {
+        wins.truncate(regular);
+    } else {
+        acfs.extend(wins[regular..].iter().map(|&w| acf(o, w)));
+    }
+    (wins, acfs)
+}
+
 pub struct Tempo {
     /// Global period in frames (refined).
     pub period: f64,
@@ -86,8 +102,7 @@ fn refine(s: &[f64], t: usize, lo: usize, hi: usize) -> f64 {
 
 pub fn estimate(o: &[f32]) -> Tempo {
     let nf = o.len();
-    let wins = windows(nf);
-    let acfs: Vec<Option<Vec<f32>>> = wins.iter().map(|&w| acf(o, w)).collect();
+    let (wins, acfs) = analyze_windows(o);
     let live: Vec<&Vec<f32>> = acfs.iter().flatten().collect();
     let has_energy = !live.is_empty();
     // A(τ) = mean over windows with energy, summed in window order.
@@ -152,8 +167,7 @@ pub fn estimate(o: &[f32]) -> Tempo {
 /// Local periods around a new global period `p` (used after the octave check in lib.rs).
 pub fn local_for(o: &[f32], p: f64) -> Vec<f64> {
     let nf = o.len();
-    let wins = windows(nf);
-    let acfs: Vec<Option<Vec<f32>>> = wins.iter().map(|&w| acf(o, w)).collect();
+    let (wins, acfs) = analyze_windows(o);
     local_period(&wins, &acfs, p, nf)
 }
 
@@ -236,5 +250,20 @@ mod tail_tests {
         let t = estimate(&o);
         assert!(t.has_energy);
         assert!((t.period - 40.0).abs() < 1.0, "{}", t.period);
+    }
+
+    #[test]
+    fn the_tail_is_not_counted_twice() {
+        // Clicks every 43 frames, then every 30 in the last stretch: with energy in the regular
+        // windows, only those are analyzed.
+        let mut o = vec![0.0f32; WIN + WIN_HOP + 100];
+        let mut f = 0;
+        while f < o.len() {
+            o[f] = 1.0;
+            f += if f < WIN { 43 } else { 30 };
+        }
+        let (wins, acfs) = analyze_windows(&o);
+        assert_eq!(wins, [(0, WIN), (WIN_HOP, WIN_HOP + WIN)]);
+        assert_eq!(acfs.len(), 2);
     }
 }
