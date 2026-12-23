@@ -1042,3 +1042,39 @@ fn huge_forgiveness_values_are_bounded_not_an_overflow() {
     let ok = run(120);
     assert!(!ok.diags.iter().any(|d| d.code == "GEN_PARAM_UNUSUAL"), "{:?}", ok.diags);
 }
+
+/// With `gravity_release_mult` 0 the release gravity is 1, far weaker than the held gravity, so a
+/// one-tick press keeps rising long past the full hold. The sweep follows it to its landing
+/// (SPEC-NOTES 34s).
+#[test]
+fn a_jump_with_weak_release_gravity_is_followed_to_its_landing() {
+    use mpe_gen::geom::{flight_bound, run_jump, Probe, RunEnd};
+    use mpe_physics::{Body, Tiles, U};
+    struct Floor;
+    impl Tiles for Floor {
+        fn tile(&self, _tx: i64, ty: i64) -> u8 {
+            if ty < mpe_gen::world::FLOOR_TY {
+                mpe_core::grid::SOLID
+            } else {
+                0
+            }
+        }
+        fn kill_y(&self) -> i64 {
+            (mpe_gen::world::FLOOR_TY - 4) * U
+        }
+    }
+    let mut spec = mpe_physics::PhysicsSpec::default_spec();
+    spec.gravity_release_mult = "0".into();
+    let p = mpe_physics::normalize(&spec).value.unwrap();
+    assert!(p.gravity_release < p.gravity_up, "{} {}", p.gravity_release, p.gravity_up);
+    let full = mpe_physics::full_hold_ticks(&p) as i64;
+    let b0 = Body::new(mpe_gen::SPAWN_X, mpe_gen::world::FLOOR_TY * U, true);
+    match run_jump(&p, &Floor, b0, 0, 10, Probe { off: 0, hold: 1 }) {
+        RunEnd::Landed { tick, ty, .. } => {
+            assert_eq!(ty, mpe_gen::world::FLOOR_TY);
+            assert!(tick - 11 > 600.max(full), "lands after the old cut-off: {tick}");
+            assert!(tick - 11 <= flight_bound(&p, &Floor, &b0), "within the bound: {tick}");
+        }
+        e => panic!("{e:?}"),
+    }
+}
