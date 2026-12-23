@@ -1284,3 +1284,19 @@ fn decor_with_no_drawable_atlas_is_never_placed() {
     assert!(!pal.iter().any(|k| k == "ghost"), "{pal:?}");
     assert!(pal.iter().any(|k| k == "cloud"), "{pal:?}");
 }
+
+#[test]
+fn a_level_key_that_is_not_hex_is_a_bad_level_not_a_panic() {
+    // The key seeds decor placement; an imported "sha256:zz" reached `derive_seed` and panicked
+    // (SPEC-NOTES 45u).
+    let ts = load(&default_pkg()).value.unwrap();
+    let mut lv = long_level();
+    for bad in ["sha256:zz", "sha256:abc", "sha256:+f", "sha256:é0"] {
+        lv["level_key"] = json!(bad);
+        let r = skin(&lv, &ts);
+        assert!(r.value.is_none(), "{bad}");
+        assert_eq!(codes(&r.diags, Level3::Error), vec!["SKIN_BAD_LEVEL"], "{bad}");
+    }
+    lv["level_key"] = json!(format!("sha256:{}", "ab".repeat(32)));
+    assert!(skin(&lv, &ts).value.is_some());
+}
