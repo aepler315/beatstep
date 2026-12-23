@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, begin, browserDecode, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced, wantsBrowserDecode, warningNotes } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, begin, browserDecode, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, shareWait, trackReplaced, wantsBrowserDecode, warningNotes } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -848,6 +848,13 @@ await check('an analysis, a tileset and a level keep their warnings to show unti
   assert.deepEqual(warningNotes([{ level: 'warning', code: 'GEN_FALLBACK', message: '3 planned actions had no jump that fits' }]), ['3 planned actions had no jump that fits']);
   // A tileset's diagnostics come as a list.
   assert.deepEqual(warningNotes([{ level: 'warning', code: 'TS_PHYSICS_FALLBACK', message: 'default physics used' }, { level: 'info', code: 'X' }]), ['default physics used']);
+});
+
+await check('a share waits until the picked song has loaded (SPEC-NOTES 83j)', () => {
+  assert.match(shareWait({ name: 'a' }, true), /still loading/);
+  assert.match(shareWait(null, true), /still loading/);
+  assert.match(shareWait(null, false), /Pick your copy/);
+  assert.equal(shareWait({ name: 'a' }, false), null);
 });
 
 console.log(`shell units: ${checks} checks passed`);
