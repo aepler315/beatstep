@@ -1184,7 +1184,7 @@ fn duplicate_tile_keys_are_found_quickly_and_only_among_kept_tiles() {
     use mpe_tileset::manifest::{MAX_MANIFEST, MAX_TILES};
     let mut m = minimal();
     let tiles = m["tiles"].as_array_mut().unwrap();
-    let keep: Vec<Value> = tiles.drain(..).collect();
+    let keep: Vec<Value> = std::mem::take(tiles);
     let mut list: Vec<Value> = (0..MAX_TILES - keep.len())
         .map(|i| json!({"key": format!("{i:x}"), "role": "decor", "rect": [0, 0, 16, 16]}))
         .collect();
