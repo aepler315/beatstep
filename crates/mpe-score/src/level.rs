@@ -17,7 +17,9 @@ pub struct Action {
     pub late: i64,
     pub land_tick: i64,
     pub section: usize,
-    pub beat: usize,
+    /// The action's `beat_index`, kept at full width: it is only reported, and `usize` would
+    /// keep 2^32 + 1 on 64-bit targets but wrap it to 1 on wasm32 (SPEC-NOTES 57ae).
+    pub beat: u64,
     pub jump: bool,
     /// Judged: a jump outside free play (12 sec 3).
     pub judged: bool,
@@ -143,7 +145,7 @@ impl Level {
                 late: ticks(a["window_late_ticks"].as_i64().unwrap_or(0), "action window_late_ticks", true)?,
                 land_tick: ticks(int(a, "land_tick")?, "action land_tick", false)?,
                 section,
-                beat: a["beat_index"].as_u64().unwrap_or(0) as usize,
+                beat: a["beat_index"].as_u64().unwrap_or(0),
                 jump,
                 judged: jump && !free,
             });
