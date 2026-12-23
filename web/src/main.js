@@ -465,7 +465,10 @@ async function play() {
       game.pause(ctxNow(performance.now()));
       player.stop();
     } else if (what === 'respawn') {
+      // The respawn waits for Resume; the song stops now if it was still playing (a death found
+      // while rolling back), and the next frame still fades and counts the death.
       respawnHeld = true;
+      player.stop();
     } else {
       return;
     }
