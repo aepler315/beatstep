@@ -124,13 +124,15 @@ pub fn sim<W: Tiles>(p: &PhysicsProfile, w: &W, mut b: Body, from: i64, to: i64,
 }
 
 /// Ticks after the release of a press within which a jump from `b` has landed or fallen past the
-/// kill plane of `w`: at most the full rise, then a fall from no higher than `jump_velocity` per
+/// kill plane of `w`: at most the longest rise, slowed each tick by the smaller of `gravity_up`
+/// (held) and `gravity_release` (let go), then a fall from no higher than the rising speed per
 /// rising tick above `b` to the kill plane, at `max_fall` once `gravity_down` has reached it. An
-/// upper bound, so slow-falling profiles are checked through their real landing
-/// (SPEC-NOTES 34q).
+/// upper bound, so slow-falling profiles, and ones whose release gravity is the weaker, are
+/// checked through their real landing (SPEC-NOTES 34q, 34s).
 pub fn flight_bound<W: Tiles>(p: &PhysicsProfile, w: &W, b: &Body) -> i64 {
-    let rise = mpe_physics::full_hold_ticks(p) as i128;
-    let v = (p.jump_velocity as i128).max(0);
+    let v = (p.jump_velocity as i128).max(b.vy as i128).max(0);
+    let g = (p.gravity_up.min(p.gravity_release) as i128).max(1);
+    let rise = (v + g - 1) / g;
     let gd = (p.gravity_down as i128).max(1);
     let m = (p.max_fall as i128).max(1);
     let fall = v * rise + (b.y as i128 - w.kill_y() as i128).max(0);
