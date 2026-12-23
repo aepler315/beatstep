@@ -135,8 +135,14 @@ impl Level {
                     return Err(format!("level: action subdivision {sub} is not 1 to 4"));
                 }
             }
-            let section =
-                usize::try_from(int(a, "section")?).map_err(|_| "level: action section is out of range".to_string())?;
+            // Compared with the number of sections at full width before narrowing, so 2^32 + 1 is
+            // refused on every target alike, not taken with defaults natively and refused on
+            // wasm32 only (SPEC-NOTES 57am).
+            let sec = int(a, "section")?;
+            let section = match usize::try_from(sec) {
+                Ok(s) if (sec as u64) < n_sec as u64 => s,
+                _ => return Err(format!("level: action section {sec} is out of range")),
+            };
             let free = section_free.get(section).copied().unwrap_or(false) || a.get("subdivision").is_none();
             actions.push(Action {
                 tick: ticks(int(a, "tick")?, "action tick", false)?,
