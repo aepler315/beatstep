@@ -2,7 +2,7 @@
 exclude = ["vendor"]
 resolver = "2"
 members = [
-  "crates/mpe-ingest", "crates/mpe-beat","crates/mpe-core", "crates/mpe-physics", "crates/mpe-cli", "crates/mpe-wasm"]
+  "crates/mpe-ingest", "crates/mpe-beat","crates/mpe-core", "crates/mpe-physics", "crates/mpe-gen", "crates/mpe-cli", "crates/mpe-wasm"]
 
 [workspace.package]
 edition = "2021"
@@ -19,6 +19,7 @@ mpe-core = { path = "crates/mpe-core" }
 mpe-ingest = { path = "crates/mpe-ingest" }
 mpe-beat = { path = "crates/mpe-beat" }
 mpe-physics = { path = "crates/mpe-physics" }
+mpe-gen = { path = "crates/mpe-gen" }
 
 [profile.release]
 # Determinism: no fast-math exists in Rust; keep overflow checks so integer modules trap instead of wrapping silently.

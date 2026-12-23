@@ -20,7 +20,9 @@ pub fn determinism_lines(fixtures_json: &str) -> Result<String, JsValue> {
         let name = pair[0].as_str().unwrap_or("").to_string();
         fixtures.push((name, pair[1].clone()));
     }
-    Ok(selftest::determinism_lines_with(mpe_physics::selftest::physics_lines(), &fixtures).join("\n"))
+    let mut lines = mpe_physics::selftest::physics_lines();
+    lines.extend(mpe_gen::selftest::gen_lines(&fixtures));
+    Ok(selftest::determinism_lines_with(lines, &fixtures).join("\n"))
 }
 
 /// Check `vectors/detcore.json` content. Returns a JSON array of failure messages.
