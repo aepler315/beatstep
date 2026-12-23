@@ -3,6 +3,7 @@
 pub mod fft;
 pub mod frontend;
 pub mod meter;
+pub mod nn;
 pub mod overrides;
 pub mod selftest;
 pub mod tempo;
@@ -137,11 +138,18 @@ fn track_beats(o: &[f32], pcm: &[f32], local: &[f64], period: f64) -> Tracked {
 }
 
 pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
+    analyze_beats_with(a, p, None)
+}
+
+/// As `analyze_beats`, with the neural tier's model when it is loaded (05 sec 7). Asking for
+/// the neural tier without a model falls back to classic with `BEAT_NN_UNAVAILABLE`.
+pub fn analyze_beats_with(a: &CanonicalAudio, p: &BeatParams, model: Option<&nn::BeatThis>) -> Outcome<Analysis> {
     let mut diags = Diagnostics::new();
-    if p.tier == Tier::Neural {
+    let mut model = if p.tier == Tier::Neural { model } else { None };
+    if p.tier == Tier::Neural && model.is_none() {
         diags.push(Diag::info(
             "BEAT_NN_UNAVAILABLE",
-            "Better beat detection isn't available yet, so the standard detector was used.",
+            "Better beat detection isn't available, so the standard detector was used.",
         ));
     }
     let f = frontend::analyze(&a.pcm);
@@ -156,7 +164,36 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
     let mut flux_frames: Vec<usize> = Vec::new();
     // 05 sec 2.5: a silent file (peak below -90 dBFS, `ING_SILENT`) gets no beats, so the whole
     // file becomes a free region. The onset envelope is self-normalized, so check the absolute peak.
-    if tempo.has_energy && !o.is_empty() && !mpe_ingest::is_silent(&a.pcm) {
+    // The neural tier is skipped too, so both tiers give the same free play.
+    let silent = mpe_ingest::is_silent(&a.pcm);
+    let mut nn_feat: Option<Vec<f64>> = None;
+    // Finite weights can still overflow on some audio. Logits that are not all finite would pass
+    // peak picking as a dense grid, so the classic result is used instead (SPEC-NOTES 100e).
+    let act = model.filter(|_| !silent).map(|m| nn::activations(m, &a.pcm));
+    let act = match act {
+        Some(x) if !x.beat.iter().chain(&x.downbeat).all(|v| v.is_finite()) => {
+            diags.push(Diag::warning(
+                "BEAT_NN_UNAVAILABLE",
+                "Better beat detection gave unusable results for this song, so the standard detector was used.",
+            ));
+            model = None;
+            None
+        }
+        x => x,
+    };
+    if let Some(act) = act {
+        let nb = nn::beats_from(&act);
+        beats = nb.beats;
+        conf = nb.confidence;
+        nn_feat = Some(meter::zscore(&nb.downbeat_feature));
+        let mut ibi: Vec<i64> = beats.windows(2).map(|w| w[1] - w[0]).collect();
+        ibi.sort();
+        if !ibi.is_empty() {
+            tempo.period = ibi[(ibi.len() - 1) / 2] as f64 / HOP as f64;
+            tempo.candidates = vec![(tempo.period, 1000)];
+            tempo.ambiguity = 0;
+        }
+    } else if tempo.has_energy && !o.is_empty() && !silent {
         let mut tr = track_beats(o, &a.pcm, &tempo.local, tempo.period);
         if track::should_halve(o, &f.bf, &tr.kept, tempo.period) {
             tempo.period /= 2.0;
@@ -170,7 +207,10 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
         conf = ratios.iter().map(|&r| quantize::quantize_permille(r, 1.0, 6.0, &mut diags)).collect();
     }
 
-    let feat = meter::beat_features(&f, &beats, &flux_frames);
+    let feat = match nn_feat {
+        Some(x) => x,
+        None => meter::beat_features(&f, &beats, &flux_frames),
+    };
     let (down, meter_per_beat) = meter::decode_segments(&feat, &beats);
     let onset_samples: Vec<i64> = onsets.iter().map(|x| x.1).collect();
     let inten = intensity(&a.pcm, &beats, &onset_samples, &meter_per_beat);
@@ -203,12 +243,17 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
 
     let onsets_json: Vec<Value> =
         onsets.iter().map(|&(_, s, v)| json!([s, quantize::quantize_permille(v, 0.0, 1.5, &mut diags)])).collect();
-    let params = p.to_json();
+    let mut params = p.to_json();
+    if let Some(m) = model {
+        params["nn_weights"] = json!(m.weights_sha256);
+    } else {
+        params["tier"] = json!("classic");
+    }
     let params_id = mpe_core::content_id(&params).unwrap_or_default();
     let tempo_bpm = if beats.is_empty() { 120_000 } else { bpm_milli(tempo.period) };
     let mut art = json!({
         "schema": "mpe.beats/1",
-        "tier": "classic",
+        "tier": if model.is_some() { "neural" } else { "classic" },
         "versions": { "ingest": mpe_ingest::INGEST_VERSION, "beat": BEAT_VERSION },
         "params_id": params_id,
         "audio": a.audio_ref(),
@@ -229,6 +274,10 @@ pub fn analyze_beats(a: &CanonicalAudio, p: &BeatParams) -> Outcome<Analysis> {
             diags.push(Diag::error("BEAT_INTERNAL", format!("could not hash the beat artifact: {e}")));
             return Outcome::fail(diags);
         }
+    }
+    if let Some(m) = model {
+        art["versions"]["nn_weights"] = json!(m.weights_sha256);
+        art["id"] = Value::String(mpe_core::content_id(&art).unwrap_or_default());
     }
     Outcome::ok(Analysis { artifact: art, period_frames: tempo.period, tuning_cents: f.tuning_cents }, diags)
 }

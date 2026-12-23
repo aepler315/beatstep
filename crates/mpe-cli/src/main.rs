@@ -2,6 +2,7 @@
 
 mod fuzz;
 mod gen;
+mod nn;
 mod tiles;
 
 use mpe_core::selftest;
@@ -17,8 +18,9 @@ commands:
   bench-physics                           physics ticks per second on a sample level
   ingest <audio file>                     decode to canonical PCM; print AudioMeta and PCM hashes
   analyze <audio file> [out.json] [structure.json]
-                                          ingest + classic beat analysis; print the BeatArtifact;
-                                          with a second path, also write the StructureArtifact
+                                          ingest + beat analysis; print the BeatArtifact;
+                                          with a second path, also write the StructureArtifact;
+                                          MPE_NN_WEIGHTS=<file.mpnn> uses the neural tier
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
   fingerprint <audio file> [excerpt.json] print the fingerprint artifact; optionally write the excerpt
   match <audio file> <fingerprint.json>   match a file against a fingerprint or excerpt (07 sec 6)
@@ -39,6 +41,11 @@ commands:
                                           a level for a live recording that keeps the
                                           studio level's moves where the versions align (10 sec 7)
   gen-sweep <fixtures dir> <salts>        generation sweep over fixture and synthetic songs (GEN-05)
+  nn-random-weights <out.mpnn> [stem head dim layers seed]
+                                          write random weights shaped like Beat This (tests, timing)
+  nn-activations <weights.mpnn> <audio> <out.json> [pcm.f32]
+                                          dump the log-mel and the beat/downbeat logits for the
+                                          parity reference (tools/nn/reference.py)
   id <file.json>                          print the content id of a JSON artifact
   jcs <file.json>                         print the RFC 8785 canonical form of a JSON artifact
 ";
@@ -108,6 +115,8 @@ fn main() -> ExitCode {
             (Ok(d), Ok(salt)) => cmd_gen_live(&args[1], &args[2], d, salt, args.get(5)),
             _ => Err("gen-live needs a difficulty (1 to 5) and a whole-number salt".into()),
         },
+        Some("nn-random-weights") => nn::cmd_random(&args),
+        Some("nn-activations") => nn::cmd_activations(&args),
         Some("pack-tileset") => tiles::cmd_pack(&args),
         Some("tileset") => tiles::cmd_tileset(&args),
         Some("skin") => tiles::cmd_skin(&args),
@@ -257,7 +266,16 @@ fn cmd_analyze(path: &str, out: Option<&String>, st_out: Option<&String>) -> Res
     let Some(ing) = ing.value else {
         return Err(format!("{path}: {}", serde_json::to_string(&ing.diags).unwrap()));
     };
-    let r = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
+    // MPE_NN_WEIGHTS=<file.mpnn> selects the neural tier (05 sec 7); classic stays the default.
+    let (tier, model, refused) = nn::tier_from_env();
+    if let Some(w) = refused {
+        eprintln!("{path}: warning: {w}");
+    }
+    let params = mpe_beat::BeatParams { tier };
+    let r = mpe_beat::analyze_beats_with(&ing.canonical, &params, model.as_ref());
+    for d in &r.diags {
+        eprintln!("{path}: {} {}", d.code, d.message);
+    }
     let t2 = t0.elapsed().as_secs_f64() - t1;
     let a = r.value.ok_or_else(|| format!("{path}: {}", serde_json::to_string(&r.diags).unwrap()))?;
     eprintln!("{path}: decode {t1:.2} s, beats {t2:.2} s, tuning {:.1} cents", a.tuning_cents);
@@ -524,5 +542,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(b1["audio"]["file_sha256"], want.as_str());
         assert_eq!(b1["id"], b2["id"]);
+    }
+
+    /// BEAT-11: weights that cannot be loaded are refused with a warning, and `analyze` still
+    /// gives the classic result with `BEAT_NN_UNAVAILABLE` instead of failing.
+    #[test]
+    fn unloadable_weights_fall_back_to_the_classic_result() {
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("cut.mpnn");
+        std::fs::write(&junk, b"MPNN\x01\x00\x00\x00").unwrap();
+        let missing = dir.join("missing.mpnn");
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let classic = mpe_beat::analyze_beats(&a, &mpe_beat::BeatParams { tier: mpe_beat::Tier::Classic });
+        let want = serde_json::to_value(&classic.value.unwrap().artifact).unwrap();
+        for p in [&junk, &missing] {
+            let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+            assert_eq!(tier, mpe_beat::Tier::Neural);
+            assert!(model.is_none());
+            assert!(refused.is_some_and(|w| w.contains("refused")), "{p:?}");
+            let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+            assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"), "{p:?}");
+            let got = serde_json::to_value(&r.value.expect("classic result").artifact).unwrap();
+            assert_eq!(got["tier"], "classic");
+            for k in ["beats", "downbeats", "onsets", "tempo_bpm_milli"] {
+                assert_eq!(got[k], want[k], "{k}");
+            }
+        }
+        assert_eq!(nn::tier_for(None).0, mpe_beat::Tier::Classic);
+        assert_eq!(nn::tier_for(Some("")).0, mpe_beat::Tier::Classic);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A weights file with a zero-height convolution kernel parses, but used to load and then
+    /// panic on the first non-silent audio; it is now refused at load, with the classic result.
+    #[test]
+    fn zero_sized_kernels_are_refused_with_the_classic_fallback() {
+        let shape = mpe_beat::nn::weights::Shape { stem_dim: 16, head_dim: 16, transformer_dim: 64, n_layers: 1 };
+        let w = mpe_beat::nn::Weights::parse(&mpe_beat::nn::weights::random("tiny", shape, 1)).unwrap();
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| match n.as_str() {
+                "frontend.stem.conv2d.weight" => (n.clone(), vec![16, 1, 0, 3], Vec::new()),
+                _ => (n.clone(), t.shape.clone(), t.data.clone()),
+            })
+            .collect();
+        let bytes = mpe_beat::nn::Weights::write("zero kernel", w.header["hparams"].clone(), &tensors);
+        assert!(mpe_beat::nn::Weights::parse(&bytes).is_ok(), "the file itself parses");
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-zero-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("zero.mpnn");
+        std::fs::write(&p, &bytes).unwrap();
+        let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(model.is_none());
+        assert!(refused.is_some_and(|w| w.contains("kernel shape")));
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
+        assert_eq!(r.value.expect("classic result").artifact["tier"], "classic");
+    }
+
+    /// An unpinned file whose stem takes two input channels (`[16, 2, 4, 3]`, with matching
+    /// data) used to load and then index past the one-channel spectrogram on the first
+    /// non-silent audio, ending `analyze`; it is now refused at load, with the classic result.
+    #[test]
+    fn mismatched_stem_channels_are_refused_with_the_classic_fallback() {
+        let shape = mpe_beat::nn::weights::Shape { stem_dim: 16, head_dim: 16, transformer_dim: 64, n_layers: 1 };
+        let w = mpe_beat::nn::Weights::parse(&mpe_beat::nn::weights::random("tiny", shape, 1)).unwrap();
+        let tensors: Vec<(String, Vec<usize>, Vec<f32>)> = w
+            .tensors
+            .iter()
+            .map(|(n, t)| match n.as_str() {
+                "frontend.stem.conv2d.weight" => (n.clone(), vec![16, 2, 4, 3], vec![0.1; 16 * 2 * 4 * 3]),
+                _ => (n.clone(), t.shape.clone(), t.data.clone()),
+            })
+            .collect();
+        let bytes = mpe_beat::nn::Weights::write("two-channel stem", w.header["hparams"].clone(), &tensors);
+        assert!(mpe_beat::nn::Weights::parse(&bytes).is_ok(), "the file itself parses");
+        let dir = std::env::temp_dir().join(format!("mpe-cli-nn-stem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("stem.mpnn");
+        std::fs::write(&p, &bytes).unwrap();
+        let (tier, model, refused) = nn::tier_for(Some(p.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(model.is_none());
+        assert!(refused.is_some_and(|w| w.contains("input channels")));
+        let a = mpe_ingest::ingest_bytes(&click_wav(), None).value.unwrap().canonical;
+        let classic = mpe_beat::analyze_beats(&a, &mpe_beat::BeatParams { tier: mpe_beat::Tier::Classic });
+        let want = serde_json::to_value(&classic.value.unwrap().artifact).unwrap();
+        let r = mpe_beat::analyze_beats_with(&a, &mpe_beat::BeatParams { tier }, model.as_ref());
+        assert!(r.diags.iter().any(|d| d.code == "BEAT_NN_UNAVAILABLE"));
+        let got = serde_json::to_value(&r.value.expect("classic result").artifact).unwrap();
+        assert_eq!(got["tier"], "classic");
+        for k in ["beats", "downbeats", "onsets", "tempo_bpm_milli"] {
+            assert_eq!(got[k], want[k], "{k}");
+        }
     }
 }

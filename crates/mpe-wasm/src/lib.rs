@@ -648,3 +648,19 @@ pub fn tileset_check(bytes: &[u8], expected_sha256: &str) -> String {
 pub fn tileset_max_bytes() -> f64 {
     mpe_tileset::zip::MAX_PACKAGE as f64
 }
+
+/// Neural-tier timing (BEAT-13 estimates): runs the network on `frames` frames of a silent
+/// spectrogram with random weights shaped like the small Beat This model (8 MB). Returns the
+/// number of beat logits; the caller times the call.
+#[wasm_bindgen]
+pub fn nn_bench(frames: u32) -> u32 {
+    use mpe_beat::nn;
+    let shape = nn::weights::Shape { stem_dim: 32, head_dim: 32, transformer_dim: 128, n_layers: 6 };
+    let bytes = nn::weights::random("bench", shape, 1);
+    let Ok(m) = nn::Weights::parse(&bytes).and_then(|w| nn::BeatThis::from_weights(&w)) else {
+        return 0;
+    };
+    let n = frames as usize;
+    let (beat, _) = nn::model::predict(&m, &vec![0.0f32; n * nn::mel::N_MELS], n);
+    beat.len() as u32
+}
