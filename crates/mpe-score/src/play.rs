@@ -72,6 +72,19 @@ fn feet_col(level: &Level, b: &Body, p: &PhysicsProfile) -> Option<(i64, i64)> {
     (c0..=c1).filter(|&c| ground(level, c, row)).min_by_key(|&c| ((c - mid).abs(), c)).map(|c| (row, c))
 }
 
+/// The tick whose golden body stands where a jump pressed at `press` takes off: `press` when
+/// the body is grounded then, else the first grounded tick within the jump buffer after it (a
+/// press buffered before landing), else the last grounded tick within coyote time before it.
+fn takeoff_tick<'a>(at: &impl Fn(i64) -> Option<&'a Body>, press: i64, p: &PhysicsProfile) -> i64 {
+    let grounded = |t: i64| at(t).is_some_and(|b| b.grounded);
+    if grounded(press) {
+        return press;
+    }
+    let ahead = (press + 1..=press + i64::from(p.jump_buffer_ticks) + 1).find(|&t| grounded(t));
+    let behind = || (press - i64::from(p.coyote_ticks) - 1..press).rev().find(|&t| grounded(t));
+    ahead.or_else(behind).unwrap_or(press)
+}
+
 impl Owners {
     fn new(level: &Level, golden: &[Body], p: &PhysicsProfile) -> Owners {
         let at = |t: i64| golden.get((t - level.start_tick).max(0) as usize).or(golden.last());
@@ -83,9 +96,14 @@ impl Owners {
                 prev_tick = a.tick;
                 continue;
             }
-            let Some(b) = at(a.tick) else { continue };
+            // The platform the golden jump leaves from: where the body stands at the press, or,
+            // for a press made in the air, where it stands when the jump actually takes off: on
+            // landing for a buffered press, before leaving the edge for one in coyote time
+            // (SPEC-NOTES 57ai).
+            let take = takeoff_tick(&at, a.tick, p);
+            let Some(b) = at(take) else { continue };
             let Some((row, c)) = feet_col(level, b, p) else {
-                prev_tick = a.tick;
+                prev_tick = a.tick.max(take);
                 continue;
             };
             let (mut lo, mut hi) = (c, c);
@@ -98,7 +116,7 @@ impl Owners {
             // Where the golden path first stands on this row since the previous action.
             let mut from = lo;
             if rows.iter().any(|r| r.0 == row && r.1 <= c && c <= r.2) {
-                for t in (prev_tick + 1)..=a.tick {
+                for t in (prev_tick + 1)..=take {
                     if let Some(g) = at(t).filter(|g| g.grounded) {
                         if let Some((r, gc)) = feet_col(level, g, p) {
                             if r == row && gc >= lo && gc <= hi {
@@ -110,7 +128,7 @@ impl Owners {
                 }
             }
             rows.push((row, from, hi, i));
-            prev_tick = a.tick;
+            prev_tick = a.tick.max(take);
         }
         Owners { rows }
     }
