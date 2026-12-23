@@ -281,16 +281,19 @@ export async function browserDecode(ctx, bytes) {
 }
 
 /**
- * The warnings an analysis returned, as messages to show until the player dismisses them
- * (SPEC-NOTES 57ah): a partial decode, a browser decode, low beat confidence and the like. Info
- * notes are left out, and each code is listed once. `diagnostics` is the worker's JSON text.
+ * Warnings to show until the player dismisses them (SPEC-NOTES 57ah, 57aj): an analysis's (a
+ * partial decode, a browser decode, low beat confidence) or a tileset's (physics that fell back
+ * to the default, art that could not be read). Info notes are left out, and each code is listed
+ * once. `diagnostics` is a list of diagnostics or the worker's JSON text of one.
  */
-export function songNotes(diagnostics) {
-  let list;
-  try {
-    list = JSON.parse(diagnostics || '[]');
-  } catch {
-    return [];
+export function warningNotes(diagnostics) {
+  let list = diagnostics;
+  if (!Array.isArray(list)) {
+    try {
+      list = JSON.parse(diagnostics || '[]');
+    } catch {
+      return [];
+    }
   }
   if (!Array.isArray(list)) return [];
   const seen = new Set();
