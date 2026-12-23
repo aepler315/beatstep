@@ -53,19 +53,6 @@ fn mid(beats: &[i64], bar: (usize, usize)) -> i64 {
     (a + b) / 2
 }
 
-#[cfg(test)]
-mod tests {
-    use super::mid;
-
-    #[test]
-    fn a_final_bar_of_one_beat_takes_the_period_before_it() {
-        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (4, 1)), 44100 + 11025 / 2);
-        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (0, 4)), 22050);
-        assert_eq!(mid(&[0, 11025, 22050], (1, 4)), 11025 + 2 * 11025);
-        assert_eq!(mid(&[500], (0, 1)), 500);
-    }
-}
-
 fn main() {
     let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(8);
     let nv: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(2);
@@ -132,4 +119,17 @@ fn main() {
         }
     }
     println!("ALN-03 end to end: bar accuracy {:.3} ({ok}/{all})", ok as f64 / all as f64);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mid;
+
+    #[test]
+    fn a_final_bar_of_one_beat_takes_the_period_before_it() {
+        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (4, 1)), 44100 + 11025 / 2);
+        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (0, 4)), 22050);
+        assert_eq!(mid(&[0, 11025, 22050], (1, 4)), 11025 + 2 * 11025);
+        assert_eq!(mid(&[500], (0, 1)), 500);
+    }
 }
