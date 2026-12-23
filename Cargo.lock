@@ -214,6 +214,7 @@ dependencies = [
  "mpe-ingest",
  "mpe-physics",
  "mpe-score",
+ "mpe-structure",
  "mpe-tileset",
  "serde_json",
 ]
@@ -279,6 +280,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpe-songgen"
+version = "1.0.0"
+dependencies = [
+ "mpe-core",
+ "serde_json",
+]
+
+[[package]]
+name = "mpe-structure"
+version = "1.0.0"
+dependencies = [
+ "mpe-beat",
+ "mpe-core",
+ "mpe-gen",
+ "mpe-ingest",
+ "mpe-physics",
+ "mpe-songgen",
+ "serde_json",
+]
+
+[[package]]
 name = "mpe-tileset"
 version = "0.1.0"
 dependencies = [
@@ -303,6 +325,7 @@ dependencies = [
  "mpe-physics",
  "mpe-runtime",
  "mpe-score",
+ "mpe-structure",
  "mpe-tileset",
  "serde_json",
  "wasm-bindgen",

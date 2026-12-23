@@ -1,6 +1,6 @@
-// Analysis and generator worker (13 sec 1): decode, beats, stand-in structure, generation and
+// Analysis and generator worker (13 sec 1): decode, beats, structure, generation and
 // verification run here so the main thread never blocks.
-import init, { Track, stand_in_structure, generate_level } from '../pkg/mpe_wasm.js';
+import init, { Track, generate_level } from '../pkg/mpe_wasm.js';
 import { MAX_READ_SECONDS } from './chunks.js';
 import { wantsBrowserDecode } from './frame.js';
 
@@ -34,7 +34,7 @@ self.onmessage = async (e) => {
       track = next;
       rev += 1;
       const beats = track.beats_json();
-      const structure = stand_in_structure(beats);
+      const structure = track.structure_json();
       // The decoded audio stays here: the page reads the pieces it plays with 'pcm' (13 sec 2).
       self.postMessage({ id: m.id, ok: true, rev, beats, structure, rate: track.rate(), channels: track.channels(), frames: track.frames(), diagnostics: track.diagnostics_json(), meta: track.meta_json() });
     } else if (m.type === 'pcm') {

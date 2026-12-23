@@ -5,7 +5,7 @@
 //   node tools/web/shell-smoke.mjs corpus/gen/det_kit_48k.wav
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import init, { Track, stand_in_structure, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
+import init, { Track, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
 import { applyInput, stepFrame, wantsBrowserDecode } from '../../web/src/frame.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
@@ -38,7 +38,7 @@ assert.ok(pkgSha.startsWith('sha256:'));
 assert.equal(cacheKey(pkgSha.slice('sha256:'.length)), cacheKey(pkgSha));
 assert.equal(cacheKey(pkgSha), pkgSha);
 
-const structure = stand_in_structure(beats);
+const structure = track.structure_json();
 const out = JSON.parse(generate_level(beats, structure, ts, 2, 0));
 assert.ok(out.level, JSON.stringify(out.diagnostics));
 assert.equal(out.report.passed, true);
