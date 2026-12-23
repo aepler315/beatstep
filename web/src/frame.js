@@ -307,3 +307,14 @@ export function warningNotes(diagnostics) {
   }
   return out;
 }
+
+/**
+ * Why a share cannot be opened yet, or `null` when it can: it is matched against the song the
+ * worker holds, so it needs a song, and none still loading, which would leave the worker with
+ * the previous song while the new one is read or decoded (SPEC-NOTES 83j).
+ */
+export function shareWait(song, analyzing) {
+  if (analyzing) return 'Your song is still loading. Open the share again once it is ready.';
+  if (!song) return 'Pick your copy of the song first, then open the share.';
+  return null;
+}
