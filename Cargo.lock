@@ -210,10 +210,12 @@ dependencies = [
  "crc32fast",
  "mpe-beat",
  "mpe-core",
+ "mpe-fingerprint",
  "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
  "mpe-score",
+ "mpe-share",
  "mpe-structure",
  "mpe-tileset",
  "serde_json",
@@ -228,6 +230,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "mpe-fingerprint"
+version = "1.0.0"
+dependencies = [
+ "base64",
+ "mpe-beat",
+ "mpe-core",
+ "mpe-ingest",
+ "mpe-songgen",
+ "serde_json",
 ]
 
 [[package]]
@@ -280,6 +294,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpe-share"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.8.9",
+ "mpe-beat",
+ "mpe-core",
+ "mpe-fingerprint",
+ "mpe-gen",
+ "mpe-ingest",
+ "mpe-physics",
+ "mpe-songgen",
+ "mpe-structure",
+ "serde_json",
+]
+
+[[package]]
 name = "mpe-songgen"
 version = "1.0.0"
 dependencies = [
@@ -293,6 +324,7 @@ version = "1.0.0"
 dependencies = [
  "mpe-beat",
  "mpe-core",
+ "mpe-fingerprint",
  "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
@@ -320,11 +352,13 @@ version = "0.1.0"
 dependencies = [
  "mpe-beat",
  "mpe-core",
+ "mpe-fingerprint",
  "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
  "mpe-runtime",
  "mpe-score",
+ "mpe-share",
  "mpe-structure",
  "mpe-tileset",
  "serde_json",

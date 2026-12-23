@@ -18,5 +18,7 @@ mpe-tileset.workspace = true
 mpe-ingest.workspace = true
 mpe-beat.workspace = true
 mpe-structure.workspace = true
+mpe-fingerprint.workspace = true
+mpe-share.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "=0.2.130"

@@ -145,6 +145,8 @@ pub struct Tileset {
     pub decor_example: Option<DecorExample>,
     pub sfx: BTreeMap<String, Vec<u8>>,
     pub physics: PhysicsProfile,
+    /// The spec `physics` was normalized from.
+    pub physics_spec: PhysicsSpec,
     pub rules: TileRules,
     pub physics_id: String,
     pub rules_id: String,
@@ -499,14 +501,15 @@ fn rect(v: &Value) -> Option<[u32; 4]> {
 
 /// Physics block → profile (11 sec 4). Fields are laid over the default spec; a block that
 /// cannot be normalized falls back to the default physics with a warning (SPEC-NOTES 7).
-fn physics(c: &mut Ctx, v: Option<&Value>) -> PhysicsProfile {
+/// Returns the profile and the spec it came from (a share carries the spec, 13 sec 6.1).
+fn physics(c: &mut Ctx, v: Option<&Value>) -> (PhysicsProfile, PhysicsSpec) {
     let Some(v) = v else {
         c.info("TS_DEFAULT_PHYSICS", "physics", "no physics block; the default physics is used");
-        return default_profile();
+        return (default_profile(), PhysicsSpec::default_spec());
     };
     let Some(obj) = v.as_object() else {
         c.warn("TS_FIELD", "physics", "physics should be an object; the default physics is used");
-        return default_profile();
+        return (default_profile(), PhysicsSpec::default_spec());
     };
     let mut base = serde_json::to_value(PhysicsSpec::default_spec()).unwrap();
     let fields: Vec<String> = base.as_object().unwrap().keys().cloned().collect();
@@ -549,10 +552,10 @@ fn physics(c: &mut Ctx, v: Option<&Value>) -> PhysicsProfile {
         }
     }
     match out.value {
-        Some(p) if !failed => p,
+        Some(p) if !failed => (p, spec),
         _ => {
             c.warn("TS_PHYSICS_FALLBACK", "physics", "the physics block cannot be used; the default physics is used");
-            default_profile()
+            (default_profile(), PhysicsSpec::default_spec())
         }
     }
 }
@@ -1076,7 +1079,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
         .collect();
 
     // Physics, rules and ids.
-    let physics = physics(&mut c, obj.get("physics"));
+    let (physics, physics_spec) = physics(&mut c, obj.get("physics"));
     let physics_id = physics.id();
     let rules = rules(&mut c, obj.get("generation"), &physics_id);
     let rules_id = rules.id();
@@ -1115,6 +1118,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
         decor_example,
         sfx,
         physics,
+        physics_spec,
         rules,
         physics_id,
         rules_id,

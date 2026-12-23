@@ -30,7 +30,7 @@ pub fn structure_lines() -> Vec<(String, String)> {
     vec![(format!("structure.songgen.{seed}.{form}"), st.value.as_ref().map(id).unwrap_or("none".into()))]
 }
 
-/// `audio <name> meta|pcm|beats|structure <id>` for one file.
+/// `audio <name> meta|pcm|fingerprint|beats|structure <id>` for one file.
 pub fn audio_lines(name: &str, bytes: &[u8]) -> Vec<String> {
     let ing = mpe_ingest::ingest_bytes(bytes, Some(name));
     let Some(ing) = ing.value else {
@@ -39,6 +39,7 @@ pub fn audio_lines(name: &str, bytes: &[u8]) -> Vec<String> {
     let mut out = vec![
         format!("audio {name} meta {}", id(&ing.meta)),
         format!("audio {name} pcm {}", mpe_ingest::pcm_sha256(&ing.canonical.pcm)),
+        mpe_fingerprint::selftest::audio_line(name, &ing.canonical.pcm),
     ];
     let b = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
     match b.value {

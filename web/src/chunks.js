@@ -81,3 +81,54 @@ export function ctxTimeOf(f, anchorFrame, anchorCtx, rate, ctxRate, ratePermille
   const ctxFrames = Math.round((df * ctxRate * 1000) / (rate * ratePermille));
   return (anchorCtxFrame + ctxFrames) / ctxRate;
 }
+
+/** Most silence an alignment may put in front of the audio: 20 min (SPEC-NOTES 83e). */
+export const MAX_PAD_SECONDS = 20 * 60;
+
+/**
+ * The recipient's audio moved onto a share's timeline (`s_share = s + offset`, 07 sec 6):
+ * `offsetSamples` at the canonical rate `sr` as a whole-frame shift at `rate`, positive to put
+ * silence in front, negative to trim the start. `null` when the padding would be longer than
+ * `MAX_PAD_SECONDS`.
+ */
+export function alignShift(offsetSamples, rate, sr) {
+  const shift = Math.round((offsetSamples * rate) / sr);
+  if (shift > MAX_PAD_SECONDS * rate) return null;
+  return shift || 0;
+}
+
+/**
+ * Reads the decoded audio (`read0`, `frames0` frames of `channels` channels) moved by `shift`
+ * frames. Only the decoded frames under the range asked for are read, so neither the padding
+ * nor the song is ever held whole (13 sec 2, SPEC-NOTES 57l). Past the end, silence.
+ * @param {(from: number, n: number) => Float32Array[] | Promise<Float32Array[]>} read0
+ */
+export function shiftedReader(read0, frames0, channels, shift) {
+  if (!shift) return read0;
+  return async (from, n) => {
+    const out = Array.from({ length: channels }, () => new Float32Array(n));
+    const lo = Math.max(0, from - shift);
+    const hi = Math.min(frames0, from + n - shift);
+    if (hi > lo) {
+      const got = await read0(lo, hi - lo);
+      for (let c = 0; c < channels; c++) out[c].set(got[c].subarray(0, hi - lo), lo + shift - from);
+    }
+    return out;
+  };
+}
+
+/**
+ * Lines `song` (`{ read0, frames0, read, frames, rate, channels }`) up with a share. Always
+ * from the decoded audio (`read0`), never from an earlier alignment, so opening shares again
+ * does not shift twice; offset 0 restores it. `stop` ends whatever plays the song before its
+ * reader is replaced. Returns false, with `stop` not called and the song untouched, when the
+ * alignment is over the padding budget.
+ */
+export function alignSong(song, offsetSamples, sr, stop) {
+  const shift = alignShift(offsetSamples, song.rate, sr);
+  if (shift === null) return false;
+  stop();
+  song.read = shiftedReader(song.read0, song.frames0, song.channels, shift);
+  song.frames = Math.max(0, song.frames0 + shift);
+  return true;
+}

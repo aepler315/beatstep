@@ -4,10 +4,12 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced, wantsBrowserDecode, warningNotes } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, shareWait, trackReplaced, wantsBrowserDecode, warningNotes } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
+import { alignSong, MAX_PAD_SECONDS } from './chunks.js';
+import { Epochs } from './epochs.js';
 
 const $ = (id) => document.getElementById(id);
 const SR = 22050; // canonical analysis rate: beat samples are at this rate
@@ -17,16 +19,21 @@ const state = {
   defaultTileset: null, // the default tileset's bytes, whose art fills missing roles
   view: null,
   renderer: null,
-  song: null, // { name, beats, structure, rate, channels, frames, rev: the worker's track (its audio stays there) }
+  // { name, beats, structure, rate, channels, frames, read, frames0, read0, rev, imported }:
+  // the worker keeps the audio (its track `rev`); `read0` reads the decoded frames (`frames0`
+  // of them) and `read` the song as it plays, moved onto a share's timeline (SPEC-NOTES 57l)
+  song: null,
   level: null, // { level, report, physics }
+  tilesetUrl: '', // https:// address of a fetched tileset, kept in shares
+  recipe: null, // { tileset, tilesetUrl, difficulty } the current level was generated with
+  shared: null, // an imported share that did not match this file
+  analyzing: false, // a picked song is being analysed: the worker holds it, the shell does not yet
   game: null,
   stopSession: null, // ends the running play session (loop, controls, audio)
 };
 
-// Bumped whenever the song's beats are replaced: a level built from older beats is dropped.
-let songRev = 0;
-// Bumped by every generation request and tileset change: only the newest level is installed.
-let genRev = 0;
+// replies that come back after the song, its analysis or the share changed are dropped
+const epochs = new Epochs();
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 let nextId = 1;
@@ -42,6 +49,11 @@ function ask(msg, transfer = []) {
     pending.set(id, { resolve, reject });
     worker.postMessage({ ...msg, id }, transfer);
   });
+}
+
+/** Reads frames of the worker's track `rev` (13 sec 2, SPEC-NOTES 57l). */
+function trackReader(rev) {
+  return (from, n) => ask({ type: 'pcm', from, n, rev }).then((r) => r.pcm);
 }
 
 function status(text) {
@@ -120,6 +132,11 @@ $('file').addEventListener('change', async (e) => {
   showNotes('song', []);
   status(`Analysing ${f.name}…`);
   playReady(false);
+  $('share').disabled = true;
+  $('sharedplay').hidden = true;
+  state.shared = null;
+  epochs.songPicked();
+  state.analyzing = true;
   try {
     const bytes = await f.arrayBuffer();
     if (!current()) return; // a later pick is being read or analysed
@@ -149,17 +166,24 @@ $('file').addEventListener('change', async (e) => {
       return;
     }
     const beats = JSON.parse(r.beats);
-    songRev += 1;
-    playReady(false); // a level for the previous song may have come back meanwhile
-    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, rev: r.rev };
+    epochs.analysisChanged();
+    // a level for the previous song may have come back meanwhile
+    playReady(false);
+    $('share').disabled = true;
+    const read0 = trackReader(r.rev);
+    state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0, rev: r.rev };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     // Warnings (a partial or browser decode, unsure beats) stay up past later status lines.
     showNotes('song', warningNotes(r.diagnostics));
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
+    state.analyzing = false;
     await generate();
   } catch (err) {
-    if (current()) status(`That file could not be analysed: ${err.error || err}`);
+    if (current()) {
+      state.analyzing = false;
+      status(`That file could not be analysed: ${err.error || err}`);
+    }
   }
 });
 
@@ -173,10 +197,12 @@ function playReady(ready) {
 }
 
 function dropSong() {
-  songRev += 1; // a level still being built for it is dropped
+  epochs.analysisChanged(); // a level still being built for it is dropped
   state.song = null;
   state.level = null;
+  state.recipe = null;
   playReady(false);
+  $('share').disabled = true;
 }
 
 async function generate() {
@@ -185,14 +211,14 @@ async function generate() {
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
   showNotes('level', []);
-  const rev = songRev;
-  const gen = ++genRev;
+  const current = epochs.generation();
+  // the recipe goes with the level: a tileset loaded while this is out must not end up in a
+  // share of this level (its physics and rules would rebuild other terrain)
+  const recipe = { tileset: state.tileset, tilesetUrl: state.tilesetUrl, difficulty: d };
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
-  // built from beats that are no longer the song's (a new song was analysed while it was out):
-  // its terrain would not match the beats and audio played
-  if (rev !== songRev) return;
-  // a later request (another difficulty or tileset) supersedes this one
-  if (gen !== genRev) return;
+  // built from beats that are no longer the song's (a share's analysis was installed, or a new
+  // song analysed, while it was out): its terrain would not match the beats and audio played
+  if (!current()) return;
   const out = JSON.parse(r.out);
   if (!out.level) {
     status(`No level: ${JSON.stringify(out.diagnostics)}`);
@@ -200,6 +226,12 @@ async function generate() {
   }
   endSession();
   state.level = out;
+  state.recipe = recipe;
+  showLevel(out);
+}
+$('difficulty').addEventListener('change', generate);
+
+function showLevel(out) {
   const skinned = state.view ? JSON.parse(state.view.skin(JSON.stringify(out.level))) : null;
   state.renderer.setLevel(out.level, skinned ? skinned.skin : null, out.physics);
   const passed = out.report && out.report.passed;
@@ -208,8 +240,106 @@ async function generate() {
   // beside the song's and tileset's until dismissed (SPEC-NOTES 57al).
   showNotes('level', [...warningNotes(out.diagnostics), ...warningNotes(skinned && skinned.diagnostics)].map((m) => `Level: ${m}`));
   playReady(true);
+  // a level built from a share's analysis cannot be shared again: export would embed this
+  // file's own analysis, and the level would not rebuild from it
+  $('share').disabled = !!state.song.imported || !!state.analyzing;
 }
-$('difficulty').addEventListener('change', generate);
+
+// ---- level shares (13 sec 6): the file holds the analysis and the recipe, never audio ----
+
+$('share').addEventListener('click', async () => {
+  const { song, level, recipe } = state;
+  // while a song is analysed the worker already holds it: an export now would pair its beats
+  // with the previous song's level
+  if (!song || !level || !recipe || song.imported || state.analyzing) return;
+  try {
+    const r = await ask({
+      type: 'share_export',
+      level: JSON.stringify(level.level),
+      tileset: recipe.tileset ? recipe.tileset.slice() : [],
+      tilesetUrl: recipe.tilesetUrl,
+      difficulty: recipe.difficulty,
+      title: song.name.replace(/\.[^.]*$/, ''),
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([r.bytes], { type: 'application/gzip' }));
+    a.download = `${song.name.replace(/\.[^.]*$/, '')}.mpshare`;
+    a.click();
+    status(`Share saved (${Math.round(r.bytes.length / 1024)} KB). It holds no audio; the friend needs their own copy of the song.`);
+  } catch (err) {
+    status(`The share could not be made: ${err.error || err}`);
+  }
+});
+
+// Moves the recipient's audio onto the sharer's timeline (`s_share = s + offset`, 07 sec 6,
+// from the decoded audio each time; 0 restores it) and shows the shared level. The running
+// session ends first: its loop and audio would go on with the old level on the new PCM.
+// False, with nothing changed, when the offset needs more padding than the budget.
+function useShared(out, offsetSamples) {
+  if (!alignSong(state.song, offsetSamples, SR, endSession)) return false;
+  epochs.analysisChanged();
+  state.song.beats = JSON.stringify(out.beats);
+  state.song.beatsV = out.beats;
+  state.song.structure = JSON.stringify(out.structure);
+  state.song.imported = true;
+  state.level = out;
+  state.recipe = null;
+  showLevel(out);
+  return true;
+}
+
+$('sharefile').addEventListener('change', async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const wait = shareWait(state.song, state.analyzing);
+  if (wait) {
+    status(wait);
+    return;
+  }
+  try {
+    await ready; // the shared level needs the renderer boot makes
+    const current = epochs.shareOpened();
+    const bytes = await f.arrayBuffer();
+    const r = await ask({ type: 'share_import', bytes }, [bytes]);
+    // a newer song or share was picked while this one opened
+    if (!current()) return;
+    const out = JSON.parse(r.out);
+    const warn = (out.diagnostics || []).filter((d) => d.level !== 'info');
+    if (!out.level) {
+      status(`The shared level could not be rebuilt: ${warn.map((d) => d.code).join(', ')}`);
+      return;
+    }
+    const title = out.title ? `"${out.title}"` : 'The shared level';
+    if (out.options && out.options.includes('play_anyway')) {
+      state.shared = out;
+      $('sharedplay').hidden = false;
+      status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
+      return;
+    }
+    if (!useShared(out, out.map.kind !== 'identity' ? out.map.offset_samples : 0)) {
+      state.shared = out;
+      $('sharedplay').hidden = false;
+      status(`${title}: your file starts more than ${MAX_PAD_SECONDS / 60} minutes into the shared song, too far to line up, so your own level stays. You can play the shared level anyway.`);
+      return;
+    }
+    // this import supersedes an earlier one that did not match
+    state.shared = null;
+    $('sharedplay').hidden = true;
+    const notes = warn.map((d) => d.message).join(' ');
+    status(`${title} loaded and lined up with your file${notes ? `. ${notes}` : ''}. Press Play.`);
+  } catch (err) {
+    status(`That share could not be opened: ${err.error || err}`);
+  }
+});
+$('sharedplay').addEventListener('click', () => {
+  if (!state.shared) return;
+  epochs.shareOpened();
+  useShared(state.shared, 0);
+  state.shared = null;
+  $('sharedplay').hidden = true;
+  status('Playing the shared level on your file; it may not line up with the music.');
+});
 
 // ---- play ----
 
@@ -274,7 +404,7 @@ async function play() {
   const game = new Game(JSON.stringify(level.level), song.beats, JSON.stringify(level.physics), JSON.stringify(assists), heardOffset);
   state.game = game;
   // The song's audio is read from the worker a chunk at a time (13 sec 2, SPEC-NOTES 57l).
-  const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, read: (from, n) => ask({ type: 'pcm', from, n, rev: song.rev }).then((r) => r.pcm) };
+  const pcm = { rate: song.rate, channels: song.channels, frames: song.frames, read: song.read };
   const player = new Player(ctx, pcm);
   run.adopt(player);
   player.onError = (err) => status(`The song's audio could not be read: ${err.error || err}`);
@@ -434,7 +564,9 @@ function showReport(rep, replay) {
 // pick is dropped (SPEC-NOTES 57x).
 const pickTileset = latest();
 
-async function useTileset(r, current) {
+// `url`: the https:// address it was fetched from, kept in shares ('' for a file). `current`:
+// whether this is still the newest pick.
+async function useTileset(r, url, current) {
   await ready;
   if (!current()) return;
   const warn = (r.diagnostics || []).filter((d) => d.level !== 'info').map((d) => d.code);
@@ -447,9 +579,10 @@ async function useTileset(r, current) {
   // tileset's level arrives, and a level still being built for the old one is dropped.
   playReady(false);
   state.level = null;
-  genRev += 1;
+  epochs.tilesetChanged();
   if (state.view) state.view.free();
   state.tileset = r.bytes;
+  state.tilesetUrl = url;
   state.view = new TilesetView(r.bytes);
   // the default art draws solid, one-way and hazard cells this tileset has no tile for (11 sec 8),
   // as in a shared level with hazards on a tileset that allows none
@@ -470,7 +603,7 @@ $('tsfile').addEventListener('change', async (e) => {
   if (!f) return;
   const current = pickTileset();
   try {
-    await useTileset(await acceptTileset(new Uint8Array(await f.arrayBuffer())), current);
+    await useTileset(await acceptTileset(new Uint8Array(await f.arrayBuffer())), '', current);
   } catch (err) {
     if (current()) status(`Could not read the tileset: ${err.message || err}`);
   }
@@ -478,7 +611,8 @@ $('tsfile').addEventListener('change', async (e) => {
 $('tsfetch').addEventListener('click', async () => {
   const current = pickTileset();
   try {
-    await useTileset(await fetchTilesetAfterBoot($('tsurl').value.trim()), current);
+    const url = $('tsurl').value.trim();
+    await useTileset(await fetchTilesetAfterBoot(url), url, current);
   } catch (err) {
     if (current()) status(`Could not fetch the tileset: ${err.message || err}`);
   }

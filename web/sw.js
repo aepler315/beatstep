@@ -1,9 +1,11 @@
 // Offline app shell (13 sec 8): caches the shell, the engine and the default tileset. Nothing
 // else goes over the network unless the player asks for it.
-// Cache Storage is shared by the whole origin: only caches named with this prefix are Beatstep's,
-// and only those are cleaned up when a new version takes over (SPEC-NOTES 57u).
+// The name carries a digest of the shell's source files (tools/web/sw-cache.test.mjs gives it), so
+// a changed shell changes this file and installs replace the cache. Cache Storage is shared by the
+// whole origin: only caches named with this prefix are Beatstep's, and only those are cleaned up
+// when a new version takes over (SPEC-NOTES 57u).
 const PREFIX = 'beatstep-shell-';
-const CACHE = 'beatstep-shell-v17';
+const CACHE = 'beatstep-shell-c0e9735a0bc7';
 const SHELL = [
   './',
   'index.html',
@@ -18,13 +20,14 @@ const SHELL = [
   'src/calib.js',
   'src/worker.js',
   'src/tilesets.js',
+  'src/epochs.js',
   'pkg/mpe_wasm.js',
   'pkg/mpe_wasm_bg.wasm',
   'assets/default.mptiles',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {

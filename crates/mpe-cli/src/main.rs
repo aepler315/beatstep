@@ -20,6 +20,10 @@ commands:
                                           ingest + classic beat analysis; print the BeatArtifact;
                                           with a second path, also write the StructureArtifact
   override <beats.json> <override.json>   apply analysis overrides; print the new BeatArtifact
+  fingerprint <audio file> [excerpt.json] print the fingerprint artifact; optionally write the excerpt
+  match <audio file> <fingerprint.json>   match a file against a fingerprint or excerpt (07 sec 6)
+  share-import <file.mpshare> <audio file>
+                                          import a level share for an audio file (13 sec 6.2)
   fuzz-ingest <seconds> <seed> <out dir> <files...>
                                           mutate the files and fuzz the decoder (ING-08)
   fuzz-tileset <seconds> <seed> <out dir> <pngs...>
@@ -57,6 +61,18 @@ fn main() -> ExitCode {
                 })
             }),
             _ => Err("override needs a beats file and an override file".into()),
+        },
+        Some("fingerprint") => match args.get(1) {
+            Some(p) => cmd_fingerprint(p, args.get(2)),
+            None => Err("fingerprint needs an audio file".into()),
+        },
+        Some("match") => match (args.get(1), args.get(2)) {
+            (Some(a), Some(f)) => cmd_match(a, f),
+            _ => Err("match needs an audio file and a fingerprint file".into()),
+        },
+        Some("share-import") => match (args.get(1), args.get(2)) {
+            (Some(s), Some(a)) => cmd_share_import(s, a),
+            _ => Err("share-import needs a share file and an audio file".into()),
         },
         Some("ingest") => match args.get(1) {
             Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}")).map(|b| {
@@ -109,6 +125,7 @@ fn main() -> ExitCode {
 fn module_lines() -> Vec<(String, String)> {
     let mut lines = mpe_physics::selftest::physics_lines();
     lines.extend(mpe_structure::selftest::structure_lines());
+    lines.extend(mpe_fingerprint::selftest::fingerprint_lines());
     lines
 }
 
@@ -251,4 +268,57 @@ fn cmd_analyze(path: &str, out: Option<&String>, st_out: Option<&String>) -> Res
             Ok(())
         }
     }
+}
+
+fn canonical(path: &str) -> Result<Vec<f32>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let ing = mpe_ingest::ingest_bytes(&bytes, Some(path));
+    for d in &ing.diags {
+        eprintln!("{path}: {} {}", d.code, d.message);
+    }
+    ing.value.map(|i| i.canonical.pcm).ok_or_else(|| format!("{path}: cannot be decoded"))
+}
+
+fn cmd_fingerprint(path: &str, excerpt_out: Option<&String>) -> Result<(), String> {
+    let pcm = canonical(path)?;
+    let (r, fr) = mpe_fingerprint::records(&pcm);
+    if let Some(o) = excerpt_out {
+        let onset = mpe_beat::frontend::analyze(&pcm).onset;
+        let ex = mpe_fingerprint::excerpt(&r, fr, &onset, None);
+        std::fs::write(o, serde_json::to_string(&ex).unwrap()).map_err(|e| format!("{o}: {e}"))?;
+    }
+    println!("{}", serde_json::to_string(&mpe_fingerprint::artifact(&r, fr, None)).unwrap());
+    Ok(())
+}
+
+fn cmd_match(audio: &str, fp: &str) -> Result<(), String> {
+    let pcm = canonical(audio)?;
+    let print = mpe_fingerprint::Print::from_artifact(&read_json(Path::new(fp))?)?;
+    let q = mpe_fingerprint::Query::new(&pcm, None);
+    let m = mpe_fingerprint::match_one(&q, &print);
+    for d in &m.diags {
+        eprintln!("{} {}", d.code, d.message);
+    }
+    println!("{}", serde_json::to_string_pretty(&m.value.unwrap_or_default().to_json()).unwrap());
+    Ok(())
+}
+
+fn cmd_share_import(share: &str, audio: &str) -> Result<(), String> {
+    let bytes = std::fs::read(share).map_err(|e| format!("{share}: {e}"))?;
+    let pcm = canonical(audio)?;
+    let r = mpe_share::import(&bytes, &pcm);
+    for d in &r.diags {
+        eprintln!("{} {}", d.code, d.message);
+    }
+    let i = r.value.ok_or("the share cannot be imported")?;
+    let key = i.level.as_ref().map(|o| o.level["level_key"].clone()).unwrap_or(Value::Null);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "level_key": key, "map": i.map.to_json(), "options": i.options,
+            "match": i.matched.map(|m| m.to_json()),
+        }))
+        .unwrap()
+    );
+    Ok(())
 }

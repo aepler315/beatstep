@@ -264,6 +264,14 @@ if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Ma
   }
   console.log(`worker: bad file reported (${bad.error}); the next files load`);
 }
+// level share (13 sec 6): export from this track, import against the same file
+const share = track.share_export(JSON.stringify(out.level), ts, '', 2, 0, 'smoke');
+assert.ok(share.length > 100 && share[0] === 0x1f && share[1] === 0x8b, 'gzip share');
+const imp = JSON.parse(track.share_import(share));
+assert.ok(imp.level, JSON.stringify(imp.diagnostics));
+assert.equal(imp.level.level_key, out.level.level_key, 'the share rebuilds the same level');
+assert.equal(imp.map.kind, 'offset');
+console.log(`share: ${share.length} bytes, imported level key matches, offset ${imp.map.offset_samples} samples`);
 
 // A valid tileset is used even when it cannot be cached (no IndexedDB, over quota): accept
 // resolves with the checked package and a cache warning instead of rejecting (tilesets.js).
