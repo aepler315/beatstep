@@ -576,3 +576,23 @@ fn sco_replay_loop_field_round_trips_and_is_optional() {
         "pre-loop judging unchanged"
     );
 }
+
+/// A judged action's `beat_index` is kept at full width and reported as given, so a level with
+/// 2^32 + 1 scores the same on wasm32 as natively instead of reporting beat 1 there
+/// (SPEC-NOTES 57ae).
+#[test]
+fn beat_indexes_past_u32_are_reported_as_given() {
+    let f = fx(3);
+    let mut level = f.level.clone();
+    let l0 = Level::from_json(&level).unwrap();
+    let i = (0..l0.actions.len()).find(|&i| l0.actions[i].judged).unwrap();
+    level["actions"][i]["beat_index"] = json!(4_294_967_297u64);
+    let l = Level::from_json(&level).unwrap();
+    assert_eq!(l.actions[i].beat, 4_294_967_297);
+    let song = f.song();
+    let golden = l.golden_trace(&f.p);
+    let run = play(&l, &f.p, &song, &l.golden_events(&song), None, Assists::default(), &golden, false);
+    let r = score(&l, &song, &run, Assists::default());
+    let j = r["judgments"].as_array().unwrap().iter().find(|j| j["action"] == i).unwrap();
+    assert_eq!(j["beat_index"].as_u64(), Some(4_294_967_297), "{j}");
+}
