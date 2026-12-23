@@ -15,6 +15,11 @@ pub const MAX_ATTEMPTS: u32 = 4;
 /// tables plus the option sets of the section's cells. A section over it is left plain with
 /// `SKIN_FALLBACK` instead of being allocated (a package may hold 65 536 decor tiles).
 pub const SOLVER_BUDGET: u64 = 64 << 20;
+/// Most work the decor solver may do for one level, in 64-bit words of option sets it reads
+/// while narrowing neighbours (about a second). Past it the remaining sections are left plain
+/// with `SKIN_FALLBACK`: a package within every memory limit could otherwise ask for some
+/// 10^11 word operations before the first tile is drawn (SPEC-NOTES 45s).
+pub const SOLVER_WORK: u64 = 1 << 31;
 
 /// The tileset zone for a level zone (11 sec 6): a zone listing the label whose `min_intensity`
 /// is the highest not above the section's intensity, ties by name; else `default`; else none.
@@ -189,6 +194,8 @@ struct Solve<'a> {
     tx1: i64,
     /// Domain per (col − tx0, row), or `None` for a collision cell.
     dom: Vec<Option<Vec<u64>>>,
+    /// Work left in the level's `SOLVER_WORK`; `propagate` fails once it runs out.
+    work: u64,
 }
 
 impl Solve<'_> {
@@ -215,9 +222,16 @@ impl Solve<'_> {
             let col = self.tx0 + i as i64 / h;
             let row = i as i64 % h;
             let Some(d) = self.dom[i].clone() else { continue };
+            let words = self.r.words as u64;
+            let cost = (u64::from(count(&d)) + 1).saturating_mul(words);
             for (dc, dr) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let Some(j) = self.idx(col + dc, row + dr) else { continue };
                 let Some(nd) = self.dom[j].as_ref() else { continue };
+                if self.work < cost {
+                    self.work = 0;
+                    return Err(());
+                }
+                self.work -= cost;
                 let mut support = bits(self.r.words);
                 for a in ones(&d) {
                     let s = match (dc, dr) {
@@ -413,6 +427,7 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
             ranges.push((0, wi, 0, None));
         }
         let mut prev: Option<Vec<usize>> = None; // solved states of the previous range's last column
+        let mut work = SOLVER_WORK;
         for (tx0, tx1, si, zone) in ranges {
             let mut weights = vec![EMPTY_WEIGHT; rules.k + 1];
             for (s, &t) in decor_tiles.iter().enumerate() {
@@ -474,17 +489,26 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                 }
             }
             let mut solved = None;
+            if failure.is_none() && work == 0 {
+                failure = Some(format!("comes after the level used the decor solver's work budget ({SOLVER_WORK})"));
+            }
             if failure.is_none() {
                 for attempt in 0..MAX_ATTEMPTS {
-                    let mut sv = Solve { g: &g, r: &rules, weights: &weights, tx0, tx1, dom: start.clone() };
+                    let mut sv = Solve { g: &g, r: &rules, weights: &weights, tx0, tx1, dom: start.clone(), work };
                     let stream = si as u32 + 65_536 * attempt;
                     let mut rng = Pcg32::from_seed(derive_seed(level_key, "gen/skin", stream));
-                    if sv.run(&mut rng).is_ok() {
+                    let ok = sv.run(&mut rng).is_ok();
+                    work = sv.work;
+                    if ok {
                         solved = Some(sv.dom);
                         break;
                     }
+                    if work == 0 {
+                        failure = Some(format!("needs more work than the decor solver's budget ({SOLVER_WORK})"));
+                        break;
+                    }
                 }
-                if solved.is_none() {
+                if solved.is_none() && failure.is_none() {
                     failure = Some(format!("found no arrangement after {MAX_ATTEMPTS} tries"));
                 }
             }
@@ -633,5 +657,26 @@ mod tests {
         let fb = fallbacks(&out);
         assert!(fb.len() == 1 && fb[0].contains("budget"), "{fb:?}");
         assert!(decor_cells(&out).iter().all(|&k| k == 0));
+    }
+    #[test]
+    fn dense_adjacency_stops_at_the_work_budget() {
+        // 8 192 decor tiles and an example that puts every key next to every other within the
+        // memory budget: narrowing a 150 by 100 open section reads 129-word rows for each of
+        // 8 193 states at each neighbour, some 10^11 word operations. The solver stops at
+        // `SOLVER_WORK` and leaves the decor plain (SPEC-NOTES 45s).
+        let mut ts = many_decor().clone();
+        ts.tiles.truncate(8192);
+        let cells: Vec<String> =
+            (0..256 * 65).map(|i| if i % 8193 == 8192 { String::new() } else { format!("d{}", i % 8193) }).collect();
+        ts.decor_example = Some(DecorExample { width: 256, height: 65, cells });
+        let decor: Vec<usize> = (0..ts.tiles.len()).collect();
+        assert!(Rules::table_bytes(&ts, decor.len()) <= SOLVER_BUDGET);
+        let t = std::time::Instant::now();
+        let out = skin(&open_level(150, 100), &ts);
+        let took = t.elapsed();
+        let fb = fallbacks(&out);
+        assert!(!fb.is_empty() && fb.iter().all(|m| m.contains("work")), "{fb:?}");
+        assert!(decor_cells(&out).iter().all(|&k| k == 0));
+        assert!(took.as_secs() < 20, "skinning took {took:?}");
     }
 }

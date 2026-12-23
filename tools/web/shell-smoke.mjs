@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import init, { Track, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
-import { applyInput, stepFrame } from '../../web/src/frame.js';
+import { applyInput, stepFrame, wantsBrowserDecode } from '../../web/src/frame.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
 import { accept, cacheKey } from '../../web/src/tilesets.js';
 import { gridCells } from '../../web/src/render.js';
@@ -232,8 +232,29 @@ if (loopOk) assert.deepEqual(JSON.parse(game.replay()).loop, { loop_start_us: Ma
   assert.equal((await read(a.frames - 10, 500)).pcm[0].length, 10, 'cut short at the end');
   assert.equal((await read(0, 31 * a.rate)).ok, false, 'a read is at most 30 s');
   assert.equal((await read(-5, 10)).ok, false);
-  const bad = await analyze(new TextEncoder().encode('this is not audio at all, not even close'));
+  const junk = new TextEncoder().encode('this is not audio at all, not even close');
+  const bad = await analyze(junk);
   assert.equal(bad.ok, false, 'an undecodable file is an error');
+  // A file the built-in decoder cannot read comes back with its bytes for the browser to decode,
+  // and the browser's audio sent as 'analyze_pcm' loads as a browser-decoded track (ING-05,
+  // SPEC-NOTES 57ad). Here the "browser" hands over the WAV's own samples.
+  assert.equal(wantsBrowserDecode(bad.error), true, bad.error);
+  assert.deepEqual(new Uint8Array(bad.bytes), junk, 'the bytes come back for the browser decoder');
+  {
+    const n = track.frames();
+    const c = track.channels();
+    const pcm = new Float32Array(n * c);
+    for (let ch = 0; ch < c; ch++) track.channel(ch, 0, n).forEach((v, i) => { pcm[i * c + ch] = v; });
+    await globalThis.self.onmessage({ data: { type: 'analyze_pcm', bytes: bad.bytes, name: 'song.opus', rate: track.rate(), channels: c, pcm, id: ++id } });
+    const fb = posted.at(-1);
+    assert.equal(fb.ok, true, fb.error);
+    assert.ok(JSON.parse(fb.diagnostics).some((d) => d.code === 'ING_NONCANONICAL_DECODE'), fb.diagnostics);
+    assert.equal(JSON.parse(fb.meta).decode_path, 'browser_fallback', fb.meta);
+    assert.equal(JSON.parse(fb.beats).beats.length, nBeats, 'the same audio gives the same beats');
+    const out = JSON.parse(generate_level(fb.beats, fb.structure, ts, 2, 0));
+    assert.equal(out.report.passed, true, 'a level is still generated');
+    console.log('worker: a file the engine cannot read is analysed from the browser-decoded audio');
+  }
   for (let i = 0; i < 2; i++) {
     const b = await analyze(wav);
     assert.equal(b.ok, true, `a good file loads after a bad one: ${b.error}`);
