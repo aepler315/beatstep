@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, songNotes, startUp, stepFrame, trackReplaced, wantsBrowserDecode } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced, wantsBrowserDecode, warningNotes } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -60,13 +60,19 @@ function status(text) {
   $('status').textContent = text;
 }
 
-/** Shows `notes` about the loaded song until dismissed or another song is picked (SPEC-NOTES 57ah). */
-function showNotes(notes) {
-  const list = $('notelist');
-  list.replaceChildren(...notes.map((n) => Object.assign(document.createElement('li'), { textContent: n })));
-  $('notes').hidden = notes.length === 0;
+// Warnings about the loaded song and tileset stay up past later status lines until dismissed;
+// picking another song or tileset replaces its own (SPEC-NOTES 57ah, 57aj).
+const notes = { song: [], tileset: [] };
+function showNotes(kind, list) {
+  notes[kind] = list;
+  const all = [...notes.song, ...notes.tileset];
+  $('notelist').replaceChildren(...all.map((n) => Object.assign(document.createElement('li'), { textContent: n })));
+  $('notes').hidden = all.length === 0;
 }
-$('notesclose').addEventListener('click', () => showNotes([]));
+$('notesclose').addEventListener('click', () => {
+  notes.song = [];
+  showNotes('tileset', []);
+});
 
 /** Ends the running play session, if any, before the level or tileset it plays is replaced. */
 function endSession() {
@@ -122,7 +128,7 @@ $('file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   const current = pickSong();
-  showNotes([]);
+  showNotes('song', []);
   status(`Analysing ${f.name}…`);
   playReady(false);
   $('share').disabled = true;
@@ -168,7 +174,7 @@ $('file').addEventListener('change', async (e) => {
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
     // Warnings (a partial or browser decode, unsure beats) stay up past later status lines.
-    showNotes(songNotes(r.diagnostics));
+    showNotes('song', warningNotes(r.diagnostics));
     status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
     state.analyzing = false;
     await generate();
@@ -579,6 +585,8 @@ async function useTileset(r, url, current) {
   // that failed, leaves this tileset in place, so its level is generated (SPEC-NOTES 57z).
   if (state.renderer !== renderer) return;
   status(`Tileset loaded${warn.length ? ` with warnings: ${warn.join(', ')}` : ''}${r.cache_warning ? `; ${r.cache_warning}` : ''}.`);
+  // Generating overwrites the status line, so the tileset's warnings also stay in the notes.
+  showNotes('tileset', [...warningNotes(r.diagnostics).map((m) => `Tileset: ${m}`), ...(r.cache_warning ? [`Tileset: ${r.cache_warning}`] : [])]);
   if (state.song) await generate();
 }
 $('tsfile').addEventListener('change', async (e) => {
