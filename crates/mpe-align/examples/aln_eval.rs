@@ -37,10 +37,33 @@ fn bar_at(beats: &[i64], bars: &[(usize, usize)], t: i64) -> Option<usize> {
     })
 }
 
+/// Middle of `bar`. A bar with no beat after it ends one beat period per beat on, the period
+/// taken from the next beat inside the bar, else the beat before it, else zero for a lone beat:
+/// a final bar may hold a single tracked beat (`mpe_structure::bars_from`).
 fn mid(beats: &[i64], bar: (usize, usize)) -> i64 {
     let a = beats[bar.0];
-    let b = beats.get(bar.0 + bar.1).copied().unwrap_or(a + (beats[bar.0 + 1] - a) * bar.1 as i64);
+    let b = beats.get(bar.0 + bar.1).copied().unwrap_or_else(|| {
+        let period = match (beats.get(bar.0 + 1), bar.0.checked_sub(1).and_then(|i| beats.get(i))) {
+            (Some(&next), _) => next - a,
+            (None, Some(&prev)) => a - prev,
+            (None, None) => 0,
+        };
+        a + period * bar.1 as i64
+    });
     (a + b) / 2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mid;
+
+    #[test]
+    fn a_final_bar_of_one_beat_takes_the_period_before_it() {
+        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (4, 1)), 44100 + 11025 / 2);
+        assert_eq!(mid(&[0, 11025, 22050, 33075, 44100], (0, 4)), 22050);
+        assert_eq!(mid(&[0, 11025, 22050], (1, 4)), 11025 + 2 * 11025);
+        assert_eq!(mid(&[500], (0, 1)), 500);
+    }
 }
 
 fn main() {

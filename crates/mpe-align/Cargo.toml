@@ -17,3 +17,8 @@ mpe-ingest.workspace = true
 mpe-structure.workspace = true
 mpe-gen.workspace = true
 mpe-physics.workspace = true
+
+# Run the report's own unit tests with the workspace tests.
+[[example]]
+name = "aln_eval"
+test = true
