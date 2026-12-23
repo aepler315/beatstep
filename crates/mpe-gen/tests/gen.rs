@@ -679,6 +679,20 @@ fn stand_in_structure_from_downbeats_verifies() {
     }
 }
 
+/// A downbeat index past the beats is dropped while still the full integer, so 2^32 + 1 cannot
+/// wrap to beat 1 on wasm32 and the stand-in structure is the same on every target: here the
+/// fallback of a bar every 4 beats (SPEC-NOTES 57ac).
+#[test]
+fn stand_in_structure_drops_downbeats_past_the_beats_on_every_target() {
+    let mut b = synth_beats(120, 16, 5, &[]);
+    b["downbeats"] = serde_json::json!([4_294_967_297u64]);
+    let s = mpe_gen::synth::structure_from_beats(&b);
+    let starts: Vec<i64> = s["bars"].as_array().unwrap().iter().map(|x| x["start_beat"].as_i64().unwrap()).collect();
+    assert_eq!(starts, vec![0, 4, 8, 12]);
+    b["downbeats"] = serde_json::json!([]);
+    assert_eq!(mpe_gen::synth::structure_from_beats(&b)["id"], s["id"]);
+}
+
 /// Imported structure counts and indexes are bounded against the arrays they index while still
 /// `u64`, because `as usize` truncates on 32-bit targets (2^32 would become 0 in wasm32). Each
 /// huge value resolves exactly like the bounded one. A phrase of `u64::MAX` bars overflowed

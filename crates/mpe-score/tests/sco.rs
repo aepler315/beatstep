@@ -478,6 +478,19 @@ fn sco10_replay_size_and_round_trip() {
     assert_eq!(Replay::from_json(&v).unwrap().play_ticks, Some(mpe_score::play::MAX_PLAY_TICKS));
     v["play_ticks"] = Value::Null;
     assert_eq!(Replay::from_json(&v).unwrap().play_ticks, None);
+    // An event tick past any reachable tick is rejected before it can overflow µs arithmetic:
+    // an attempt marker after a death is applied whatever its tick (SPEC-NOTES 57ab).
+    use mpe_score::replay::MAX_EVENT_TICK;
+    for tick in [9_007_199_254_740_991, MAX_EVENT_TICK + 1, i64::MAX] {
+        let mut bad = r.clone();
+        bad.events.push([tick, 0, RIGHT | JUMP | ATTEMPT]);
+        assert!(Replay::from_json(&bad.to_json()).is_err(), "tick {tick} was accepted");
+        assert!(events_from_bytes(&events_to_bytes(&bad.events)).is_err(), "tick {tick} was decoded");
+    }
+    let mut edge = r.clone();
+    edge.events.push([MAX_EVENT_TICK, 0, RIGHT | JUMP | ATTEMPT]);
+    assert_eq!(Replay::from_json(&edge.to_json()).unwrap(), edge);
+    assert_eq!(mpe_score::tick_us(MAX_EVENT_TICK) / 1_000_000 / 3600, 7, "about seven hours");
     // Garbage is rejected, never a panic.
     assert!(events_from_bytes(&[0xff; 12]).is_err());
     assert!(events_from_bytes(&[5, 1]).is_err());
