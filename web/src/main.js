@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced, wantsBrowserDecode } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, songNotes, startUp, stepFrame, trackReplaced, wantsBrowserDecode } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -47,6 +47,14 @@ function ask(msg, transfer = []) {
 function status(text) {
   $('status').textContent = text;
 }
+
+/** Shows `notes` about the loaded song until dismissed or another song is picked (SPEC-NOTES 57ah). */
+function showNotes(notes) {
+  const list = $('notelist');
+  list.replaceChildren(...notes.map((n) => Object.assign(document.createElement('li'), { textContent: n })));
+  $('notes').hidden = notes.length === 0;
+}
+$('notesclose').addEventListener('click', () => showNotes([]));
 
 /** Ends the running play session, if any, before the level or tileset it plays is replaced. */
 function endSession() {
@@ -102,6 +110,7 @@ $('file').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   const current = pickSong();
+  showNotes([]);
   status(`Analysing ${f.name}…`);
   playReady(false);
   try {
@@ -138,9 +147,9 @@ $('file').addEventListener('change', async (e) => {
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, rev: r.rev };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
-    const browser = JSON.parse(r.diagnostics || '[]').some((d) => d.code === 'ING_NONCANONICAL_DECODE');
-    const note = browser ? ' Your browser decoded it, so the level may differ slightly on other devices.' : '';
-    status(`${f.name}: ${n} beats, about ${bpm} BPM.${note} Pick a difficulty and generate.`);
+    // Warnings (a partial or browser decode, unsure beats) stay up past later status lines.
+    showNotes(songNotes(r.diagnostics));
+    status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
     await generate();
   } catch (err) {
     if (current()) status(`That file could not be analysed: ${err.error || err}`);
@@ -385,7 +394,9 @@ async function play() {
     // The beat cue and beat animations follow the audio, which repeats the last phrase past
     // the song's end; simulation and judging keep song time (SPEC-NOTES 57h).
     const heardBeat = beatAt(song.beatsV, game.audio_us(shown));
-    const cueDiv = assists.beat_cue ? game.grid_div(sectionAt(sectionBeats, heardBeat)) : 1;
+    // The cue's grid is the one the next press is judged on: the section of the platform the
+    // player stands on, else the section playing; its phase follows the heard beat (SPEC-NOTES 57ag).
+    const cueDiv = assists.beat_cue ? game.grid_div(game.cue_section(sectionAt(sectionBeats, heardBeat))) : 1;
     state.renderer.draw(game.visual_body(now, visualUs), heardBeat, shown, { fade, cue: assists.beat_cue, cueDiv });
     $('hud').textContent = `deaths ${game.body()[8]}`;
     requestAnimationFrame(tick);
