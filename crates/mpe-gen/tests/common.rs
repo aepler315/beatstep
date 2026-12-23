@@ -33,6 +33,7 @@ pub fn gen_with(
         rules,
         params,
         check_softlocks: true,
+        transfer: None,
     };
     let out = mpe_gen::generate(&inp);
     out.value.unwrap_or_else(|| panic!("{:?}", out.diags))

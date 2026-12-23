@@ -8,7 +8,8 @@ import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hidd
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
-import { alignSong, MAX_PAD_SECONDS } from './chunks.js';
+import { warpAudio } from './timemap.js';
+import { MAX_PAD_SECONDS } from './chunks.js';
 import { Epochs } from './epochs.js';
 
 const $ = (id) => document.getElementById(id);
@@ -271,12 +272,13 @@ $('share').addEventListener('click', async () => {
   }
 });
 
-// Moves the recipient's audio onto the sharer's timeline (`s_share = s + offset`, 07 sec 6,
-// from the decoded audio each time; 0 restores it) and shows the shared level. The running
-// session ends first: its loop and audio would go on with the old level on the new PCM.
-// False, with nothing changed, when the offset needs more padding than the budget.
-function useShared(out, offsetSamples) {
-  if (!alignSong(state.song, offsetSamples, SR, endSession)) return false;
+// Moves the recipient's audio onto the sharer's timeline through the share's time map (07 sec 6,
+// 08 sec 5; from the decoded audio each time, so an identity map restores it) and shows the
+// shared level. The running session ends first: its loop and audio would go on with the old
+// level on the new PCM. False, with nothing changed, when the map needs more padding than the
+// budget.
+function useShared(out, map) {
+  if (!warpAudio(state.song, map, endSession)) return false;
   epochs.analysisChanged();
   state.song.beats = JSON.stringify(out.beats);
   state.song.beatsV = out.beats;
@@ -317,10 +319,10 @@ $('sharefile').addEventListener('change', async (e) => {
       status(`${title}: this file does not seem to be the shared song, so your own level stays. You can play the shared level anyway.`);
       return;
     }
-    if (!useShared(out, out.map.kind !== 'identity' ? out.map.offset_samples : 0)) {
+    if (!useShared(out, out.map)) {
       state.shared = out;
       $('sharedplay').hidden = false;
-      status(`${title}: your file starts more than ${MAX_PAD_SECONDS / 60} minutes into the shared song, too far to line up, so your own level stays. You can play the shared level anyway.`);
+      status(`${title}: lining your file up with it would need more than ${MAX_PAD_SECONDS / 60} minutes of added silence, so your own level stays. You can play the shared level anyway.`);
       return;
     }
     // this import supersedes an earlier one that did not match
@@ -335,7 +337,7 @@ $('sharefile').addEventListener('change', async (e) => {
 $('sharedplay').addEventListener('click', () => {
   if (!state.shared) return;
   epochs.shareOpened();
-  useShared(state.shared, 0);
+  useShared(state.shared, { kind: 'identity' }); // play anyway: identity map (13 sec 6.2)
   state.shared = null;
   $('sharedplay').hidden = true;
   status('Playing the shared level on your file; it may not line up with the music.');

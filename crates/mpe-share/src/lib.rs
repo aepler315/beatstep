@@ -243,22 +243,37 @@ pub fn parse(bytes: &[u8]) -> Outcome<Share> {
     Outcome::ok(Share { json: v, print, physics, rules, params }, diags)
 }
 
-/// How the recipient's audio maps onto the shared timeline: `s_bundle = a·s_recipient + c`.
+/// How the recipient's audio maps onto the shared timeline: `s_bundle = a·s_recipient + c`,
+/// or, for kind `anchors`, piecewise through `(s_bundle, s_recipient)` anchors (08 sec 5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineMap {
-    /// `offset`, `linear` or `identity`.
+    /// `offset`, `linear`, `anchors` or `identity`.
     pub kind: &'static str,
     pub a: f64,
     pub c: f64,
     pub offset_samples: i64,
+    pub anchors: Vec<(i64, i64)>,
 }
 
 impl TimelineMap {
     pub fn identity() -> Self {
-        TimelineMap { kind: "identity", a: 1.0, c: 0.0, offset_samples: 0 }
+        TimelineMap { kind: "identity", a: 1.0, c: 0.0, offset_samples: 0, anchors: Vec::new() }
     }
     pub fn to_json(&self) -> Value {
-        json!({"kind": self.kind, "a": self.a, "c": self.c, "offset_samples": self.offset_samples})
+        let mut v = json!({"kind": self.kind, "a": self.a, "c": self.c, "offset_samples": self.offset_samples});
+        if !self.anchors.is_empty() {
+            v["anchors"] = json!(self.anchors.iter().map(|&(b, r)| json!([b, r])).collect::<Vec<_>>());
+        }
+        v
+    }
+    /// Recipient sample for a bundle sample.
+    pub fn to_recipient(&self, s: i64) -> i64 {
+        if self.kind == "anchors" {
+            if let Some(r) = mpe_align::map(&self.anchors, s) {
+                return r;
+            }
+        }
+        mpe_core::dmath::round_half_even((s as f64 - self.c) / self.a) as i64
     }
 }
 
@@ -298,16 +313,27 @@ fn import_parsed(sh: &Share, pcm: &[f32], diags: &mut Diagnostics) -> Option<Imp
         diags.extend(m.diags.into_iter().filter(|d| d.code != "FP_NO_MATCH"));
         let m = m.value.unwrap_or_default();
         if m.matched && m.speed_ppm.abs() <= OFFSET_PPM {
-            map = TimelineMap { kind: "offset", a: 1.0, c: m.offset_samples as f64, offset_samples: m.offset_samples };
+            map = TimelineMap {
+                kind: "offset",
+                a: 1.0,
+                c: m.offset_samples as f64,
+                offset_samples: m.offset_samples,
+                anchors: Vec::new(),
+            };
         } else if m.matched {
             diags.push(Diag::warning(
                 "SHARE_SPEED_MISMATCH",
                 format!(
-                    "This file plays {:+.2} % faster than the sharer's; the level follows it with a linear map.",
+                    "This file plays {:+.2} % faster than the sharer's; the level follows it with a time map.",
                     m.speed_ppm as f64 / 1e4
                 ),
             ));
-            map = TimelineMap { kind: "linear", a: m.a, c: m.c_samples, offset_samples: m.offset_samples };
+            // recording alignment on the excerpt's windows (08 sec 3)
+            let r = mpe_align::refine_on_excerpt(&sh.print, &q, m.a, m.c_samples);
+            diags.extend(r.diags);
+            let f = r.value.unwrap_or(mpe_align::ExcerptFit { a: m.a, c: m.c_samples, anchors: Vec::new() });
+            let kind = if f.anchors.is_empty() { "linear" } else { "anchors" };
+            map = TimelineMap { kind, a: f.a, c: f.c, offset_samples: m.offset_samples, anchors: f.anchors };
         } else {
             diags.push(Diag::warning(
                 "SHARE_NO_MATCH",
@@ -360,6 +386,7 @@ fn import_parsed(sh: &Share, pcm: &[f32], diags: &mut Diagnostics) -> Option<Imp
         rules: &sh.rules,
         params: &sh.params,
         check_softlocks: true,
+        transfer: None,
     });
     diags.extend(r.diags);
     finish(sh, r.value, map, matched, options, diags)

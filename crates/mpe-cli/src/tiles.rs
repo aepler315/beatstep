@@ -167,6 +167,7 @@ mod tests {
             rules: &rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         };
         let level = mpe_gen::generate(&inp).value.unwrap().level;
         let m = json!({"schema": "mpe.tileset/1", "id": "hooks", "name": "Hooks", "license": "CC0-1.0",

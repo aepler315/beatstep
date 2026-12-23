@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import init, { Track, generate_level, TilesetView, Game, tileset_check } from '../../web/pkg/mpe_wasm.js';
 import { planSegments, usToFrame } from '../../web/src/chunks.js';
 import { applyInput, stepFrame, wantsBrowserDecode } from '../../web/src/frame.js';
+import { warpAudio } from '../../web/src/timemap.js';
 import { Controls, RIGHT } from '../../web/src/input.js';
 import { accept, cacheKey } from '../../web/src/tilesets.js';
 import { gridCells } from '../../web/src/render.js';
@@ -272,6 +273,71 @@ assert.ok(imp.level, JSON.stringify(imp.diagnostics));
 assert.equal(imp.level.level_key, out.level.level_key, 'the share rebuilds the same level');
 assert.equal(imp.map.kind, 'offset');
 console.log(`share: ${share.length} bytes, imported level key matches, offset ${imp.map.offset_samples} samples`);
+// A copy played 2 % fast: import maps it (SHARE-03) and warpAudio puts it back on the shared
+// timeline, sample for sample within interpolation error.
+const rate = track.rate();
+const orig = track.channel(0, 0, track.frames());
+const speed = 1.02;
+const fast = new Float32Array(Math.floor(orig.length / speed));
+for (let i = 0; i < fast.length; i++) {
+  const p = i * speed;
+  const j = Math.floor(p);
+  fast[i] = j + 1 < orig.length ? orig[j] * (1 - (p - j)) + orig[j + 1] * (p - j) : orig[j];
+}
+const fastTrack = new Track(wav16(fast, rate), 'fast.wav');
+const impFast = JSON.parse(fastTrack.share_import(share));
+assert.ok(impFast.level, JSON.stringify(impFast.diagnostics));
+assert.ok(['linear', 'anchors'].includes(impFast.map.kind), impFast.map.kind);
+assert.ok(impFast.diagnostics.some((d) => d.code === 'SHARE_SPEED_MISMATCH'));
+const fastRead = async (from, n) => [fast.slice(from, Math.min(fast.length, from + n))];
+const song = { rate, channels: 1, frames0: fast.length, frames: fast.length, read0: fastRead, read: fastRead };
+warpAudio(song, impFast.map);
+const warped = new Float32Array(song.frames);
+for (let f = 0; f < song.frames; f += 20 * rate) warped.set((await song.read(f, Math.min(20 * rate, song.frames - f)))[0], f);
+// compare 20 ms RMS envelopes of the warped copy and the original
+const env = (x) => {
+  const w = Math.round(rate / 50);
+  const out = [];
+  for (let i = 0; i + w <= x.length; i += w) {
+    let e = 0;
+    for (let k = i; k < i + w; k++) e += x[k] * x[k];
+    out.push(Math.sqrt(e / w));
+  }
+  return out;
+};
+const ea = env(orig);
+const eb = env(warped);
+const m = Math.min(ea.length, eb.length) - 5;
+let num = 0;
+let da = 0;
+let db = 0;
+for (let i = 5; i < m; i++) {
+  num += ea[i] * eb[i];
+  da += ea[i] * ea[i];
+  db += eb[i] * eb[i];
+}
+const corr = num / Math.sqrt(da * db);
+console.log(`share at ${speed}x: map ${impFast.map.kind}, a ${impFast.map.a.toFixed(5)}, warped length ${song.frames} of ${orig.length}, envelope correlation ${corr.toFixed(4)}`);
+assert.ok(Math.abs(song.frames - orig.length) < rate * 0.05, 'warped length');
+assert.ok(corr > 0.98, 'warped audio lines up');
+
+function wav16(x, sr) {
+  const b = Buffer.alloc(44 + x.length * 2);
+  b.write('RIFF', 0);
+  b.writeUInt32LE(36 + x.length * 2, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(sr, 24);
+  b.writeUInt32LE(sr * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(x.length * 2, 40);
+  for (let i = 0; i < x.length; i++) b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(x[i] * 32767))), 44 + i * 2);
+  return new Uint8Array(b);
+}
 
 // A valid tileset is used even when it cannot be cached (no IndexedDB, over quota): accept
 // resolves with the checked package and a cache warning instead of rejecting (tilesets.js).

@@ -546,6 +546,7 @@ pub fn generate_level(
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     });
     let (level, report) = match r.value {
         Some(o) => (o.level, o.report),

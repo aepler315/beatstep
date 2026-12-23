@@ -1,0 +1,24 @@
+[package]
+name = "mpe-align"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Recording and version alignment (spec 08)"
+
+[dependencies]
+mpe-core.workspace = true
+mpe-beat.workspace = true
+mpe-fingerprint.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+mpe-songgen.workspace = true
+mpe-ingest.workspace = true
+mpe-structure.workspace = true
+mpe-gen.workspace = true
+mpe-physics.workspace = true
+
+# Run the report's own unit tests with the workspace tests.
+[[example]]
+name = "aln_eval"
+test = true

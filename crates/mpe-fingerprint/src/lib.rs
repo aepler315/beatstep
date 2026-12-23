@@ -19,6 +19,10 @@ pub const ZONE_DF: u32 = 127;
 pub const FRAME_SAMPLES: i64 = 512;
 /// Onset-envelope frames per fingerprint frame.
 pub const ENV_PER_FRAME: usize = 2;
+/// Most fingerprint frames a print may claim: the 3-hour ingest limit (05 sec 2.5, with the
+/// limit's whole-second rounding) in 512-sample frames. Anything longer cannot come from an
+/// analysis, and a share that claims it would size buffers past the device's memory.
+pub const MAX_FRAMES: u32 = ((3 * 3600 + 1) * mpe_core::SR / FRAME_SAMPLES) as u32 + 1;
 /// Excerpt windows: 12 s at 15, 50 and 80 % of the song.
 pub const WINDOW_FRAMES: u32 = 517;
 pub const WINDOW_AT: [u32; 3] = [15, 50, 80];
@@ -216,16 +220,13 @@ impl Print {
             return Err("not a mpe.fingerprint/1 artifact".into());
         }
         let records = unpack(v["packed"].as_str().ok_or("packed is missing")?)?;
-        let frames = v["frames"].as_u64().ok_or("frames is missing")? as u32;
+        let frames = v["frames"].as_u64().ok_or("frames is missing")?;
         let windows: Vec<(u32, u32)> = v["windows"]
             .as_array()
             .map(|a| a.iter().filter_map(|w| Some((w[0].as_u64()? as u32, w[1].as_u64()? as u32))).collect())
             .unwrap_or_default();
-        // refinement slices the onset excerpt window by window, so a reversed window or one
-        // past the song would underflow or index out of bounds there
-        if let Some(&(a, b)) = windows.iter().find(|&&(a, b)| a > b || b > frames) {
-            return Err(format!("window [{a}, {b}] is reversed or past the song's {frames} frames"));
-        }
+        check_bounds(frames, &windows)?;
+        let frames = frames as u32;
         // a match's offset is `td − tq` frames, so an anchor past the song would put the
         // recipient's audio that far into it (and the player would pad that much silence)
         if let Some(&(_, t)) = records.iter().find(|&&(_, t)| t >= frames) {
@@ -241,6 +242,18 @@ impl Print {
             return Err(format!("onset_excerpt holds {} frames, the windows need {want}", onset.len()));
         }
         Ok(Print { id: v["id"].as_str().unwrap_or("").to_string(), frames, records, windows, onset })
+    }
+}
+
+/// `frames` within `MAX_FRAMES` and every window `[start, end)` inside `0..=frames`: the
+/// bounds that buffers sized from a print rely on (a tampered share can claim anything).
+pub fn check_bounds(frames: u64, windows: &[(u32, u32)]) -> Result<(), String> {
+    if frames > MAX_FRAMES as u64 {
+        return Err(format!("frames is {frames}, more than a 3-hour song ({MAX_FRAMES})"));
+    }
+    match windows.iter().find(|&&(a, b)| a > b || b as u64 > frames) {
+        Some(&(a, b)) => Err(format!("window [{a}, {b}) is reversed or not inside the {frames} frames")),
+        None => Ok(()),
     }
 }
 

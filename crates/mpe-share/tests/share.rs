@@ -13,6 +13,7 @@ struct Fixture {
     pcm: Vec<f32>,
     bytes: Vec<u8>,
     level_key: String,
+    beats: Vec<i64>,
 }
 
 /// Seed 3 (`IVCVCBCCO`, about four minutes): analyze, generate at difficulty 3, export.
@@ -44,6 +45,7 @@ fn fixture() -> &'static Fixture {
             rules: &rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         })
         .value
         .expect("level");
@@ -65,6 +67,7 @@ fn fixture() -> &'static Fixture {
             pcm: song.pcm,
             bytes: r.value.expect("share"),
             level_key: out.level["level_key"].as_str().unwrap().to_string(),
+            beats: beats["beats"].as_array().unwrap().iter().filter_map(|x| x.as_i64()).collect(),
         }
     })
 }
@@ -115,6 +118,12 @@ fn share03_speed_changed_copy_warns_and_maps_linearly() {
         assert!((i.map.a - sp).abs() < 1e-3, "a {} for speed {sp}", i.map.a);
         assert!(i.map.c.abs() < 2_000.0, "c {}", i.map.c);
         assert_eq!(key(&i), f.level_key);
+        // the map, re-measured on the excerpt windows, lands every beat within 5 ms (ALN-01)
+        let beats = &f.beats;
+        let worst =
+            beats.iter().map(|&s| (i.map.to_recipient(s) as f64 - s as f64 / sp).abs() / 22.05).fold(0.0f64, f64::max);
+        eprintln!("speed {sp}: worst beat error {worst:.2} ms");
+        assert!(worst <= 5.0, "speed {sp}: worst beat error {worst:.2} ms");
     }
 }
 
@@ -184,6 +193,36 @@ fn export_is_deterministic_and_parses() {
     assert!(p.value.is_some(), "{:?}", codes(&p.diags));
     assert!(parse(b"not a share").value.is_none());
     assert!(parse(&f.bytes[..100]).value.is_none());
+}
+
+/// A share whose excerpt claims more frames than any song, or windows outside its frames,
+/// must not size buffers from them: the excerpt is refused with a warning and the shared
+/// level still plays (13 sec 6.2: every problem is a warning).
+#[test]
+fn tampered_excerpt_bounds_are_refused_not_allocated() {
+    let f = fixture();
+    let text = mpe_share::gzip::decompress(&f.bytes, 64 << 20).unwrap();
+    let j: Value = serde_json::from_slice(&text).unwrap();
+    let fast = v::speed(&f.pcm, 1.02);
+    let frames = j["fingerprint_excerpt"]["frames"].as_u64().unwrap();
+    let tampers: [(&str, Value); 3] = [
+        ("frames", (u32::MAX as u64).into()),
+        ("frames", (mpe_fingerprint::MAX_FRAMES as u64 + 1).into()),
+        ("windows", serde_json::json!([[frames + 1_000, frames + 1_517], [0, 517], [600, 1_117]])),
+    ];
+    for (field, value) in tampers {
+        let mut t = j.clone();
+        t["fingerprint_excerpt"][field] = value.clone();
+        let bytes = mpe_share::gzip::compress(&mpe_core::jcs(&t).unwrap());
+        let r = import(&bytes, &fast);
+        let i = r.value.expect("import still succeeds");
+        let c = codes(&r.diags);
+        assert!(c.contains(&"SHARE_FIELD".into()), "{field} = {value}: {c:?}");
+        assert!(!c.contains(&"SHARE_SPEED_MISMATCH".into()), "{field} = {value}: the excerpt was used: {c:?}");
+        assert_eq!(i.map.kind, "identity");
+        assert_eq!(i.options, vec!["play_anyway", "analyze_as_new"]);
+        assert_eq!(key(&i), f.level_key, "the shared level still builds");
+    }
 }
 
 fn tampered(f: &Fixture, edit: impl FnOnce(&mut Value)) -> Vec<u8> {

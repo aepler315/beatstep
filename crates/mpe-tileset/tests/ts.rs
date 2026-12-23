@@ -590,6 +590,7 @@ fn long_level() -> Value {
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     });
     out.value.unwrap().level
 }
@@ -747,6 +748,7 @@ fn gen02_art_does_not_change_the_level() {
             rules: &ts.rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         })
         .value
         .unwrap();

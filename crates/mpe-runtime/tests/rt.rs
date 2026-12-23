@@ -50,6 +50,7 @@ fn fx_salt(d: u8, salt: u32) -> Fx {
         rules: &rules,
         params: &mpe_gen::GenParams::with(d, salt),
         check_softlocks: true,
+        transfer: None,
     });
     Fx { level: out.value.unwrap().level, beats, p }
 }

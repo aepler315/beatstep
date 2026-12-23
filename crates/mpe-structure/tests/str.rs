@@ -233,6 +233,7 @@ fn generator_takes_the_analyzed_structure() {
                 rules: &rules,
                 params: &params,
                 check_softlocks: true,
+                transfer: None,
             });
             let o = r.value.unwrap_or_else(|| panic!("seed {seed} d{d}: {:?}", codes(&r.diags)));
             assert_eq!(o.report["passed"], json!(true), "seed {seed} d{d}");

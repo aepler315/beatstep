@@ -381,6 +381,12 @@ pub struct Plan {
     pub end_tick: i64,
     /// Motif of each label index: slot -> (verb, class) of its first occurrence.
     pub motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
+    /// With a transfer: `(actions copied from a studio action, actions in aligned bars)`.
+    pub transferred: Option<(usize, usize)>,
+    /// The actions the level holds, once generated: those placed, with the verb and height
+    /// class they were placed with (a flat fallback as a level-height gap). A live level copies these from its
+    /// studio level, not the plan's (10 sec 7, SPEC-NOTES 95d). `None` in a plan not yet built.
+    pub placed: Option<Vec<Planned>>,
 }
 
 /// Everything the plan takes from the physics profile and the tile rules: `Δmin` (10 sec 3.3)
@@ -428,6 +434,83 @@ pub struct PlanInputs<'a> {
     pub plan_key: &'a str,
     /// The physics- and rules-dependent part of the plan; build it with `Shape::new`.
     pub shape: Shape,
+    /// Live-version transfer from a studio plan (10 sec 7).
+    pub transfer: Option<&'a TransferPlan>,
+}
+
+/// What a live take borrows from its studio level (10 sec 7), resolved to bars.
+#[derive(Debug, Clone, Default)]
+pub struct TransferPlan {
+    /// For every live bar (structure order), the (first) studio bar it is aligned to.
+    pub pair: Vec<Option<usize>>,
+    /// For every live bar that is not one whole studio bar (1:2 or 2:1 beat ratio): the first
+    /// studio beat it covers and how many studio beats.
+    pub span: Vec<Option<(usize, usize)>>,
+    /// Studio actions by studio bar: slot within the bar -> (verb, class).
+    pub studio_bar: BTreeMap<usize, BTreeMap<u32, (Verb, Class)>>,
+    /// Label index of every studio bar.
+    pub studio_label: Vec<u32>,
+    /// The studio plan's motifs by label index.
+    pub studio_motifs: BTreeMap<u32, BTreeMap<u32, (Verb, Class)>>,
+    /// Start beat of every studio bar.
+    pub studio_starts: Vec<usize>,
+}
+
+impl TransferPlan {
+    /// The studio bar and slot in the bar at the same point of the music as `slot` in live bar
+    /// `live_bar` (`live_meter` beats). In a whole studio bar that is the same slot (SPEC-NOTES
+    /// 93); across a span the position scales by its beat count over the live bar's, and a point
+    /// between two studio grid points has none (SPEC-NOTES 95b).
+    pub fn studio_slot(&self, live_bar: usize, live_meter: usize, slot: u32) -> Option<(usize, u32)> {
+        let sb = (*self.pair.get(live_bar)?)?;
+        let s = slot_in_bar(slot) as usize;
+        let Some((first, n)) = self.span.get(live_bar).copied().flatten() else {
+            return Some((sb, s as u32));
+        };
+        let (x, m) = (s * n, live_meter.max(1));
+        if !x.is_multiple_of(m) {
+            return None;
+        }
+        let q = first * 4 + x / m;
+        let bar = bar_of(&self.studio_starts, q / 4)?;
+        let pos = (q / 4 - self.studio_starts[bar]).min(15);
+        Some((bar, (pos * 4 + q % 4) as u32))
+    }
+}
+
+/// Bar start beats from a structure artifact.
+pub fn bar_starts(st: &Value) -> Vec<usize> {
+    st["bars"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|b| Some(b["start_beat"].as_u64()? as usize)).collect())
+        .unwrap_or_default()
+}
+
+/// The bar (index into `starts`) holding `beat`, if any.
+pub fn bar_of(starts: &[usize], beat: usize) -> Option<usize> {
+    let k = starts.partition_point(|&s| s <= beat);
+    k.checked_sub(1)
+}
+
+/// Slot within its bar (the bar offset stripped).
+pub fn slot_in_bar(slot: u32) -> u32 {
+    slot % 64
+}
+
+/// Where `p` falls in its bar, as a slot within the bar (`beat in bar * 4 + quarter`), read from
+/// its beat and subdivision so that judged and free-play points compare at the same point of the
+/// music. A judged point's `slot` already encodes that; a free-play point's `slot` only counts its
+/// place in the free region, so one on a beat takes that beat's position and one between beats
+/// has none (SPEC-NOTES 95c).
+pub fn bar_slot(p: &Point, starts: &[usize], beat_ticks: &[i64]) -> Option<u32> {
+    if p.sub != 0 {
+        return Some(slot_in_bar(p.slot));
+    }
+    if beat_ticks.get(p.beat) != Some(&p.tick) {
+        return None;
+    }
+    let bar = bar_of(starts, p.beat)?;
+    Some(((p.beat - starts[bar]).min(15) * 4) as u32)
 }
 
 fn ceil_div(a: i64, b: i64) -> i64 {
@@ -747,6 +830,33 @@ pub fn plan(inp: &PlanInputs) -> Plan {
     let mut per_section: Vec<BTreeMap<u32, (Verb, Class)>> = vec![BTreeMap::new(); sections.len()];
     let mut order: Vec<usize> = (0..sections.len()).collect();
     order.sort_by_key(|&i| (sections[i].repeat_index, i));
+    // Transfer: live label index -> studio label index, by majority over aligned bars, ties to
+    // the smaller studio label index (08 sec 4.5).
+    let starts = bar_starts(inp.structure);
+    let mut label_to: BTreeMap<u32, u32> = BTreeMap::new();
+    if let Some(t) = inp.transfer {
+        let mut votes: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for sec in &sections {
+            for (bi, &sb) in starts.iter().enumerate() {
+                if sb >= sec.start_beat && sb < sec.end_beat {
+                    if let Some(Some(st)) = t.pair.get(bi) {
+                        if let Some(&sl) = t.studio_label.get(*st) {
+                            *votes.entry((sec.label_index, sl)).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (&(li, sl), &v) in &votes {
+            let better = match label_to.get(&li) {
+                None => true,
+                Some(&cur) => v > votes[&(li, cur)],
+            };
+            if better {
+                label_to.insert(li, sl);
+            }
+        }
+    }
     for &si in &order {
         let sec = &sections[si];
         let slots: std::collections::BTreeSet<u32> =
@@ -756,7 +866,15 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         let m = match base {
             None => {
                 let mut rng = Pcg32::from_seed(derive_seed(inp.plan_key, "gen/motif", li.saturating_mul(256)));
-                let m: BTreeMap<u32, (Verb, Class)> = slots.iter().map(|&s| (s, draw(&mut rng, &w))).collect();
+                // A mapped label starts from the studio label's motif (10 sec 7 step 3).
+                let studio = label_to.get(&li).and_then(|sl| inp.transfer.and_then(|t| t.studio_motifs.get(sl)));
+                let m: BTreeMap<u32, (Verb, Class)> = slots
+                    .iter()
+                    .map(|&s| {
+                        let st = studio.and_then(|m| m.get(&s).copied()).filter(|&(v, _)| w[v as usize] > 0);
+                        (s, st.unwrap_or_else(|| draw(&mut rng, &w)))
+                    })
+                    .collect();
                 motifs.insert(li, m.clone());
                 m
             }
@@ -795,10 +913,38 @@ pub fn plan(inp: &PlanInputs) -> Plan {
         per_section[si] = m;
     }
     let mut actions = Vec::with_capacity(acts.len());
+    let mut moved = (0usize, 0usize);
     for (i, &(p, s)) in acts.iter().enumerate() {
-        let (verb, class) = per_section[s].get(&p.slot).copied().unwrap_or((Verb::Gap, Class::Flat));
+        let (mut verb, mut class) = per_section[s].get(&p.slot).copied().unwrap_or((Verb::Gap, Class::Flat));
+        // An aligned bar copies the studio action at the same point (10 sec 7 step 2; SPEC-NOTES 93, 96).
+        if let Some(t) = inp.transfer {
+            let lb = bar_of(&starts, p.beat).filter(|&b| t.pair.get(b).copied().flatten().is_some());
+            if let Some(lb) = lb {
+                moved.1 += 1;
+                let meter = bars.of_beat.get(p.beat).map_or(4, |x| x.1);
+                let at = bar_slot(&p, &starts, &song.ticks).and_then(|s| t.studio_slot(lb, meter, s));
+                if let Some(&(v, c)) = at.and_then(|(b, s)| t.studio_bar.get(&b)?.get(&s)) {
+                    if w[v as usize] > 0 {
+                        verb = v;
+                        class = c;
+                        moved.0 += 1;
+                    }
+                }
+            }
+        }
         let group_end = acts.get(i + 1).is_none_or(|(q, _)| q.phrase != p.phrase);
         actions.push(Planned { p, section: s, verb, class, group_end });
     }
-    Plan { sections, actions, grid_ticks, beat_ticks: song.ticks.clone(), min_spacing, start_tick, end_tick, motifs }
+    Plan {
+        sections,
+        actions,
+        grid_ticks,
+        beat_ticks: song.ticks.clone(),
+        min_spacing,
+        start_tick,
+        end_tick,
+        motifs,
+        transferred: inp.transfer.map(|_| moved),
+        placed: None,
+    }
 }

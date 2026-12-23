@@ -5,7 +5,8 @@ members = [
   "crates/mpe-ingest", "crates/mpe-beat","crates/mpe-core", "crates/mpe-physics", "crates/mpe-gen",
     "crates/mpe-tileset", "crates/mpe-score",
     "crates/mpe-runtime", "crates/mpe-cli", "crates/mpe-wasm",
-    "crates/mpe-structure", "crates/mpe-songgen", "crates/mpe-fingerprint", "crates/mpe-share"]
+    "crates/mpe-structure", "crates/mpe-songgen", "crates/mpe-fingerprint", "crates/mpe-share",
+    "crates/mpe-align"]
 
 [workspace.package]
 edition = "2021"
@@ -30,6 +31,7 @@ mpe-structure = { path = "crates/mpe-structure" }
 mpe-songgen = { path = "crates/mpe-songgen" }
 mpe-fingerprint = { path = "crates/mpe-fingerprint" }
 mpe-share = { path = "crates/mpe-share" }
+mpe-align = { path = "crates/mpe-align" }
 
 [profile.release]
 # Determinism: no fast-math exists in Rust; keep overflow checks so integer modules trap instead of wrapping silently.

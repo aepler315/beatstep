@@ -55,6 +55,111 @@ pub struct GenInput<'a> {
     pub params: &'a GenParams,
     /// Run the reachability graph in verification (always on outside benchmarks).
     pub check_softlocks: bool,
+    /// Live-version transfer from a studio level (10 sec 7).
+    pub transfer: Option<&'a Transfer<'a>>,
+}
+
+/// A studio level to borrow from (10 sec 7): the version alignment with this song as A and
+/// the studio song as B, and the studio level's plan and structure.
+pub struct Transfer<'a> {
+    pub alignment: &'a Value,
+    pub alignment_id: &'a str,
+    pub reference_level_key: &'a str,
+    pub reference_plan: &'a Plan,
+    pub reference_structure: &'a Value,
+}
+
+impl Transfer<'_> {
+    /// Resolves the alignment and the studio plan to bars. Every studio bar a live bar is paired
+    /// with is kept: at the 1:2 beat ratio a live bar spans two studio bars, at 2:1 half of one
+    /// (08 sec 4.1; SPEC-NOTES 95b).
+    pub fn resolve(&self, live_bars: usize) -> plan::TransferPlan {
+        let starts = plan::bar_starts(self.reference_structure);
+        let meters: Vec<usize> = self.reference_structure["bars"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["start_beat"].as_u64().is_some())
+            .map(|b| b["meter"].as_u64().unwrap_or(4).max(1) as usize)
+            .collect();
+        let mut studio: Vec<Vec<usize>> = vec![Vec::new(); live_bars];
+        // At 2:1 the k-th entry naming a studio bar is its k-th half (`bar_pairs` is in order).
+        let mut half = vec![0usize; live_bars];
+        let mut seen: std::collections::BTreeMap<usize, usize> = Default::default();
+        let ratio = self.alignment["beat_ratio"].as_str().unwrap_or("1:1");
+        if self.alignment["kind"] == "version" {
+            for p in self.alignment["bar_pairs"].as_array().into_iter().flatten() {
+                let (a, b) = (p[0].as_i64().unwrap_or(-1), p[1].as_i64().unwrap_or(-1));
+                if b < 0 {
+                    continue;
+                }
+                let k = seen.entry(b as usize).or_insert(0);
+                let nth = *k;
+                *k += 1;
+                if a >= 0 && (a as usize) < live_bars {
+                    let l = &mut studio[a as usize];
+                    if l.is_empty() {
+                        half[a as usize] = nth;
+                    }
+                    if !l.contains(&(b as usize)) {
+                        l.push(b as usize);
+                    }
+                }
+            }
+        }
+        let pair: Vec<Option<usize>> = studio.iter().map(|l| l.first().copied()).collect();
+        // The studio beats a live bar covers, where it is not one whole studio bar.
+        let span = studio
+            .iter()
+            .zip(&half)
+            .map(|(l, &h)| {
+                let at = |b: usize| Some((*starts.get(b)?, *meters.get(b)?));
+                match (ratio, l.as_slice()) {
+                    ("1:2", &[x, y]) if y == x + 1 => Some((at(x)?.0, at(x)?.1 + at(y)?.1)),
+                    ("2:1", &[x]) => {
+                        let (s0, n) = at(x)?;
+                        let first = n.div_ceil(2);
+                        match (n >= 2, h) {
+                            (true, 0) => Some((s0, first)),
+                            (true, 1) => Some((s0 + first, n - first)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut studio_bar: std::collections::BTreeMap<usize, std::collections::BTreeMap<u32, _>> = Default::default();
+        // What the studio level holds: a planned action that geometry replaced or dropped was
+        // never in it (SPEC-NOTES 95d).
+        let studio_actions = self.reference_plan.placed.as_deref().unwrap_or(&self.reference_plan.actions);
+        for a in studio_actions {
+            let at =
+                plan::bar_of(&starts, a.p.beat).zip(plan::bar_slot(&a.p, &starts, &self.reference_plan.beat_ticks));
+            if let Some((b, s)) = at {
+                studio_bar.entry(b).or_default().entry(s).or_insert((a.verb, a.class));
+            }
+        }
+        let studio_label = starts
+            .iter()
+            .map(|&sb| {
+                self.reference_plan
+                    .sections
+                    .iter()
+                    .find(|s| sb >= s.start_beat && sb < s.end_beat)
+                    .map(|s| s.label_index)
+                    .unwrap_or(u32::MAX)
+            })
+            .collect();
+        plan::TransferPlan {
+            pair,
+            span,
+            studio_bar,
+            studio_label,
+            studio_motifs: self.reference_plan.motifs.clone(),
+            studio_starts: starts,
+        }
+    }
 }
 
 pub struct GenOutput {
@@ -87,12 +192,19 @@ pub fn keys(inp: &GenInput) -> (String, String) {
     if shape.settle_ticks > plan::settle_free_ticks(&Song::from_beats(inp.beats), inp.structure) {
         pk["settle_ticks"] = json!(shape.settle_ticks);
     }
-    let plan_key = content_id(&pk).unwrap_or_default();
-    let level_key = content_id(&json!({
+    let mut lk = json!({
         "beats": inp.beats_id, "structure": inp.structure_id, "override": ov,
         "physics": inp.physics_id, "rules": inp.rules.id(), "gen": GEN_VERSION, "params": params,
-    }))
-    .unwrap_or_default();
+    });
+    // A transfer changes the plan too, so both keys take it (SPEC-NOTES; 10 sec 7 names level_key).
+    if let Some(t) = inp.transfer {
+        for k in [&mut pk, &mut lk] {
+            k["alignment"] = json!(t.alignment_id);
+            k["reference_level"] = json!(t.reference_level_key);
+        }
+    }
+    let plan_key = content_id(&pk).unwrap_or_default();
+    let level_key = content_id(&lk).unwrap_or_default();
     (plan_key, level_key)
 }
 
@@ -113,7 +225,15 @@ pub fn plan_shape(inp: &GenInput) -> plan::Shape {
 pub fn make_plan(inp: &GenInput, plan_key: &str) -> Plan {
     let song = Song::from_beats(inp.beats);
     let diff = difficulty(inp.params.difficulty);
-    plan::plan(&PlanInputs { song: &song, structure: inp.structure, diff, plan_key, shape: plan_shape(inp) })
+    let tp = inp.transfer.map(|t| t.resolve(plan::bar_starts(inp.structure).len()));
+    plan::plan(&PlanInputs {
+        song: &song,
+        structure: inp.structure,
+        diff,
+        plan_key,
+        shape: plan_shape(inp),
+        transfer: tp.as_ref(),
+    })
 }
 
 struct Built {
@@ -229,6 +349,18 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
     }
     let (plan_key, level_key) = keys(inp);
     let plan = make_plan(inp, &plan_key);
+    if let Some((moved, aligned)) = plan.transferred {
+        let share = (moved * 1000).checked_div(aligned).unwrap_or(0);
+        diags.push(Diag::info(
+            "GEN_TRANSFER_RATE",
+            format!(
+                "{moved} of {aligned} actions in aligned bars ({}.{}%) copy the studio level; {} actions in all.",
+                share / 10,
+                share % 10,
+                plan.actions.len()
+            ),
+        ));
+    }
     let p = inp.physics;
     let height = grid_height(inp.rules);
     let mut bans: BTreeSet<Ban> = BTreeSet::new();
@@ -471,6 +603,23 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         "zones": zones,
         "diagnostics": diags,
     });
+    let mut level = level;
+    if let Some(t) = inp.transfer {
+        level["inputs"]["alignment_id"] = json!(t.alignment_id);
+        level["inputs"]["reference_level_key"] = json!(t.reference_level_key);
+    }
     let report = ver.report(&level_key, st.acts.len());
+    let mut plan = plan;
+    // A flat fallback is a jump at the same height: it is kept as a level-height gap, the
+    // move nearest it in the plan's verbs (SPEC-NOTES 95d).
+    plan.placed = Some(
+        st.acts
+            .iter()
+            .map(|a| {
+                let (verb, class) = if a.flat { (plan::Verb::Gap, plan::Class::Flat) } else { (a.verb, a.class) };
+                plan::Planned { verb, class, ..plan.actions[a.idx] }
+            })
+            .collect(),
+    );
     Outcome::ok(GenOutput { level, report, plan }, diags)
 }

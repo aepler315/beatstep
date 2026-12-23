@@ -88,6 +88,7 @@ fn plan_of(
         rules,
         params,
         check_softlocks: true,
+        transfer: None,
     };
     let (plan_key, _) = mpe_gen::keys(&inp);
     let plan = mpe_gen::make_plan(&inp, &plan_key);
@@ -481,6 +482,7 @@ fn try_gen(beats: &Value, structure: &Value, p: &mpe_physics::PhysicsProfile) ->
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     })
 }
 
@@ -534,6 +536,7 @@ fn gen_too_long_refused_before_building() {
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     });
     assert!(too_long(&o) && o.diags.iter().any(|d| d.message.contains("cells")), "{:?}", o.diags);
 }
@@ -679,6 +682,183 @@ fn stand_in_structure_from_downbeats_verifies() {
     }
 }
 
+/// Plans a studio song and a live take of it with a hand-made version alignment at `ratio`,
+/// and checks every live action against the studio action at the same point in time, where
+/// there is one: `(live bar, slot) -> (studio bar, slot)` is `want`. Every bar is 4 beats.
+fn check_ratio_transfer(ratio: &str, studio_bpm: i64, live_bars: usize, want: fn(usize, u32) -> Option<(usize, u32)>) {
+    use mpe_gen::{make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(5, 0);
+    let plan_of = |beats: &Value, st: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+        let inp = GenInput {
+            beats,
+            beats_id: &bid,
+            structure: st,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        };
+        let (plan_key, _) = mpe_gen::keys(&inp);
+        make_plan(&inp, &plan_key)
+    };
+    // the same music: the studio beat grid is `studio_bpm / 120` times as dense as the live one
+    let studio_beats = live_bars * 4 * studio_bpm as usize / 120;
+    let (sb, ss) = (synth_beats(studio_bpm, studio_beats, 11, &[]), synth_structure(studio_beats, "ABABCB", 1, &[]));
+    let studio = plan_of(&sb, &ss, None);
+    let (lb, ls) = (synth_beats(120, live_bars * 4, 12, &[]), synth_structure(live_bars * 4, "ABABCB", 1, &[]));
+    // bar pairs in order, as `align_version` writes them
+    let pairs: Vec<Value> = match ratio {
+        "1:2" => (0..live_bars).flat_map(|a| [json!([a, 2 * a]), json!([a, 2 * a + 1])]).collect(),
+        _ => (0..live_bars).map(|a| json!([a, a / 2])).collect(),
+    };
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": ratio, "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"5".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio,
+        reference_structure: &ss,
+    };
+    let live = plan_of(&lb, &ls, Some(&tr));
+    let at: std::collections::BTreeMap<(usize, u32), _> =
+        studio.actions.iter().map(|a| ((a.p.beat / 4, a.p.slot % 64), (a.verb, a.class))).collect();
+    let (mut checked, mut late, mut wrong) = (0, 0, Vec::new());
+    for a in &live.actions {
+        let (bar, s) = (a.p.beat / 4, a.p.slot % 64);
+        if let Some(&w) = want(bar, s).and_then(|k| at.get(&k)) {
+            checked += 1;
+            late += usize::from(s >= 8);
+            if (a.verb, a.class) != w {
+                wrong.push((a.p.beat, s, (a.verb, a.class), w));
+            }
+        }
+    }
+    assert!(checked > 20 && late > 10, "{ratio}: too few comparable actions ({checked}, {late})");
+    assert!(
+        wrong.is_empty(),
+        "{ratio}: {} of {checked} live actions did not copy the studio action at their time: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// GEN-10 at the 1:2 and 2:1 beat ratios (08 sec 4.1, 10 sec 7; SPEC-NOTES 95b). At 1:2 the
+/// studio was tracked at twice the live rate, so a live bar is aligned to two studio bars: live
+/// beat `k` is studio beat `2k` of the pair, and the second half of the live bar reads the second
+/// studio bar. At 2:1 a live bar is half a studio bar: live beat `k` is studio beat `k / 2` of
+/// that half.
+#[test]
+fn gen10_ratio_transfer_copies_the_same_point_in_time() {
+    check_ratio_transfer("1:2", 240, 32, |bar, s| {
+        let q = 2 * s;
+        Some(if q < 16 { (2 * bar, q) } else { (2 * bar + 1, q - 16) })
+    });
+    check_ratio_transfer("2:1", 60, 32, |bar, s| {
+        s.is_multiple_of(2).then_some((bar / 2, (bar as u32 % 2) * 8 + s / 2))
+    });
+}
+
+/// Plans a studio song and a live take at 1:1 where sections `live_free` of the live structure
+/// and `studio_free` of the studio one are free play, and checks that every live action on a
+/// grid point copies the studio action at the same beat and subdivision. A free-play point's
+/// `slot` counts its place in the free region and is not a position in the bar, so both sides
+/// are read from beat and subdivision (10 sec 7; SPEC-NOTES 95c).
+fn check_free_play_transfer(live_free: &[usize], studio_free: &[usize]) {
+    use mpe_gen::plan::Planned;
+    use mpe_gen::{make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let params = GenParams::with(5, 0);
+    let plan_of = |beats: &Value, st: &Value, tr: Option<&Transfer>| {
+        let (bid, sid) = (beats["id"].as_str().unwrap().to_string(), st["id"].as_str().unwrap().to_string());
+        let inp = GenInput {
+            beats,
+            beats_id: &bid,
+            structure: st,
+            structure_id: &sid,
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: tr,
+        };
+        let (plan_key, _) = mpe_gen::keys(&inp);
+        make_plan(&inp, &plan_key)
+    };
+    let n = 128;
+    let (sb, mut ss) = (synth_beats(120, n, 11, &[]), synth_structure(n, "ABCB", 2, studio_free));
+    let (lb, mut ls) = (synth_beats(120, n, 12, &[]), synth_structure(n, "ABCB", 2, live_free));
+    // distinct ids for the two structures (`synth_structure` keys them by size and labels only)
+    for st in [&mut ss, &mut ls] {
+        st["id"] = json!(mpe_core::content_id(&*st).unwrap());
+    }
+    let studio = plan_of(&sb, &ss, None);
+    let pairs: Vec<Value> = (0..n / 4).map(|a| json!([a, a])).collect();
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": "1:1", "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"6".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio,
+        reference_structure: &ss,
+    };
+    let live = plan_of(&lb, &ls, Some(&tr));
+    // (beat, quarter in the beat); a free-play point between beats has no grid position
+    let pos = |a: &Planned, ticks: &[i64]| match a.p.sub {
+        0 => (ticks.get(a.p.beat) == Some(&a.p.tick)).then_some((a.p.beat, 0)),
+        _ => Some((a.p.beat, a.p.slot % 4)),
+    };
+    let at: std::collections::BTreeMap<_, _> =
+        studio.actions.iter().filter_map(|a| Some((pos(a, &studio.beat_ticks)?, (a.verb, a.class)))).collect();
+    let (mut checked, mut free, mut wrong) = (0, 0, Vec::new());
+    for a in &live.actions {
+        let Some(k) = pos(a, &live.beat_ticks) else { continue };
+        let Some(&w) = at.get(&k) else { continue };
+        checked += 1;
+        free += usize::from(a.p.free || at_free(&studio, k.0));
+        if (a.verb, a.class) != w {
+            wrong.push((k, a.p.slot, (a.verb, a.class), w));
+        }
+    }
+    assert!(checked > 20 && free > 4, "{live_free:?}/{studio_free:?}: too few comparable actions ({checked}, {free})");
+    assert!(
+        wrong.is_empty(),
+        "{live_free:?}/{studio_free:?}: {} of {checked} live actions did not copy the studio action at their beat: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(8)]
+    );
+}
+
+/// Whether the studio plan has a free-play action at `beat`.
+fn at_free(plan: &mpe_gen::plan::Plan, beat: usize) -> bool {
+    plan.actions.iter().any(|a| a.p.free && a.p.beat == beat)
+}
+
+/// GEN-10 with free play on one side of the alignment or both (10 sec 4.4, 10 sec 7).
+#[test]
+fn gen10_transfer_reads_free_play_positions_from_the_beat() {
+    check_free_play_transfer(&[2], &[]);
+    check_free_play_transfer(&[], &[2]);
+    check_free_play_transfer(&[2], &[2]);
+}
+
 /// A downbeat index past the beats is dropped while still the full integer, so 2^32 + 1 cannot
 /// wrap to beat 1 on wasm32 and the stand-in structure is the same on every target: here the
 /// fallback of a bar every 4 beats (SPEC-NOTES 57ac).
@@ -770,6 +950,7 @@ fn slow_fall_jump_table_stays_small() {
         rules: &rules,
         params: &params,
         check_softlocks: true,
+        transfer: None,
     };
     let (plan_key, level_key) = mpe_gen::keys(&inp);
     let plan = mpe_gen::make_plan(&inp, &plan_key);
@@ -802,7 +983,14 @@ fn group_break_holds_after_displacement() {
             for d in 1..=5u8 {
                 let diff = mpe_gen::difficulty(d);
                 let shape = Shape::unbound(&diff);
-                let pl = plan(&PlanInputs { song: &song, structure: &s, diff, plan_key: "sha256:00", shape });
+                let pl = plan(&PlanInputs {
+                    song: &song,
+                    structure: &s,
+                    diff,
+                    plan_key: "sha256:00",
+                    shape,
+                    transfer: None,
+                });
                 for w in pl.actions.windows(2) {
                     let (q, p) = (w[0].p, w[1].p);
                     let need =
@@ -1004,6 +1192,96 @@ fn no_action_before_the_runner_reaches_run_speed() {
     assert!(acts > 0, "no actions, so this tests nothing");
 }
 
+/// GEN-10: a live level copies the studio level's actions as placed, not as planned (10 sec 7;
+/// SPEC-NOTES 95d). Geometry can place a planned action with another verb or height class, as a
+/// flat fallback, or not at all; the transfer copies only what the studio level holds.
+#[test]
+fn gen10_transfer_copies_the_placed_studio_actions() {
+    use mpe_gen::{generate, make_plan, GenInput, Transfer};
+    use serde_json::json;
+    let p = physics();
+    let pid = p.id();
+    let rules = TileRules::default_for(&pid);
+    let bars = 96;
+    let (b, s) = (synth_beats(120, bars * 4, 11, &[]), synth_structure(bars * 4, "ABABCB", 1, &[]));
+    let (bid, sid) = (b["id"].as_str().unwrap().to_string(), s["id"].as_str().unwrap().to_string());
+    // A difficulty and seed where geometry changes some planned actions.
+    let mut found = None;
+    'search: for d in [5, 4, 3] {
+        for seed in 0..12u32 {
+            let params = GenParams::with(d, seed);
+            let inp = GenInput {
+                beats: &b,
+                beats_id: &bid,
+                structure: &s,
+                structure_id: &sid,
+                override_id: None,
+                physics: &p,
+                physics_id: &pid,
+                rules: &rules,
+                params: &params,
+                check_softlocks: true,
+                transfer: None,
+            };
+            let out = generate(&inp).value.unwrap();
+            let placed = out.plan.placed.clone().unwrap();
+            let changed = out
+                .plan
+                .actions
+                .iter()
+                .any(|a| !placed.iter().any(|x| x.p.tick == a.p.tick && (x.verb, x.class) == (a.verb, a.class)));
+            if changed {
+                found = Some((params, out));
+                break 'search;
+            }
+        }
+    }
+    let (params, studio) = found.expect("no studio level where geometry changed a planned action");
+    let pairs: Vec<Value> = (0..bars).map(|a| json!([a, a])).collect();
+    let mut al = json!({"schema": "mpe.alignment/1", "kind": "version", "beat_ratio": "1:1", "bar_pairs": pairs});
+    al["id"] = json!(mpe_core::content_id(&al).unwrap());
+    let key = "sha256:".to_string() + &"6".repeat(64);
+    let tr = Transfer {
+        alignment: &al,
+        alignment_id: al["id"].as_str().unwrap(),
+        reference_level_key: &key,
+        reference_plan: &studio.plan,
+        reference_structure: &s,
+    };
+    // The live recording is the same music, so every studio point has a live point.
+    let inp = GenInput {
+        beats: &b,
+        beats_id: &bid,
+        structure: &s,
+        structure_id: &sid,
+        override_id: None,
+        physics: &p,
+        physics_id: &pid,
+        rules: &rules,
+        params: &params,
+        check_softlocks: true,
+        transfer: Some(&tr),
+    };
+    let (plan_key, _) = mpe_gen::keys(&inp);
+    let live = make_plan(&inp, &plan_key);
+    let placed: std::collections::BTreeMap<(usize, u32), _> = studio
+        .plan
+        .placed
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|a| ((a.p.beat / 4, a.p.slot % 64), (a.verb, a.class)))
+        .collect();
+    let mut checked = 0;
+    for a in &live.actions {
+        if let Some(&w) = placed.get(&(a.p.beat / 4, a.p.slot % 64)) {
+            checked += 1;
+            assert_eq!((a.verb, a.class), w, "live action at beat {} copies the studio level's action", a.p.beat);
+        }
+    }
+    assert!(checked > 20, "too few comparable actions ({checked})");
+}
+
 /// A slow-falling accepted profile (gravity 10 up and 5 down, a 120-tile jump: a full hold of
 /// about 1 200 ticks) lands a full-hold jump some 3 000 ticks after the press. The sweep follows
 /// it to the landing instead of stopping 600 ticks after the release (SPEC-NOTES 34q).
@@ -1064,6 +1342,7 @@ fn huge_forgiveness_values_are_bounded_not_an_overflow() {
             rules: &rules,
             params: &params,
             check_softlocks: true,
+            transfer: None,
         };
         mpe_gen::generate(&inp)
     };
