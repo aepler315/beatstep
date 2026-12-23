@@ -1106,6 +1106,7 @@ fn feel_of_an_extreme_accepted_physics_block_does_not_overflow() {
     let report = ts.summary(&r.diags);
     let feel = &report["feel"];
     let air = 655_367_003i128;
+    assert_eq!(mpe_tileset::manifest::full_jump(&ts.physics).map(|j| j.1), Some(air), "the worked-out landing agrees");
     let want = air * i128::from(ts.physics.run_speed) * 1000 / i128::from(mpe_core::U);
     assert_eq!(feel["jump_distance_milli_tiles"].as_i64().map(i128::from), Some(want), "{feel}");
     assert_eq!(feel["air_time_ms"].as_i64(), Some((air * 1000 / 240) as i64), "{feel}");
@@ -1217,4 +1218,52 @@ fn a_file_named_by_many_atlases_is_hashed_once() {
     assert!(r.value.is_some(), "{:?}", r.diags.first());
     assert_eq!(r.diags.iter().filter(|d| d.code == "TS_CHECKSUM").count(), 450);
     assert!(took.as_secs() < 3, "loading took {took:?}");
+}
+
+#[test]
+fn the_worked_out_full_jump_matches_the_jump_table() {
+    // Where the table's flight lands, the worked-out apex and landing tick agree with it, over
+    // profiles with every order of gravities and fall speeds (SPEC-NOTES 45r).
+    use mpe_tileset::manifest::full_jump;
+    let base = mpe_physics::default_profile();
+    let mut rng = mpe_core::Pcg32::new(7, 11);
+    let mut checked = 0;
+    for i in 0..3000 {
+        let mut p = base;
+        p.jump_velocity = 1 + (rng.next_u32() % 4000) as i32;
+        p.gravity_up = 1 + (rng.next_u32() % 300) as i32;
+        p.gravity_down = 1 + (rng.next_u32() % 300) as i32;
+        p.max_fall = 1 + (rng.next_u32() % 2000) as i32;
+        if i % 7 == 0 {
+            p.max_fall = 1 + (rng.next_u32() % 40) as i32;
+        }
+        let mut t = mpe_physics::JumpTable::new(&p, 8);
+        let full = t.full_hold;
+        let Some(air) = t.landing(full, 0) else { continue };
+        let (apex, worked) = full_jump(&p).unwrap();
+        assert_eq!((apex, worked), (i128::from(t.apex(full)), i128::from(air)), "{p:?}");
+        checked += 1;
+    }
+    assert!(checked > 2500, "{checked}");
+}
+
+#[test]
+fn feel_past_the_sampled_flight_is_worked_out() {
+    // gravity_up 1 and a jump of 10^12 tiles rise for 2^24 ticks, past the table's 10^6 samples:
+    // the report gave the sampled height and no air time or distance.
+    let mut m = minimal();
+    m["physics"] =
+        json!({"schema": "mpe.physics-spec/1", "gravity_up_tps2": "0", "jump_height_tiles": "1000000000000"});
+    let r = load(&package(&m, &[]));
+    let ts = r.value.expect("loads with warnings");
+    let p = ts.physics;
+    let (apex, air) = mpe_tileset::manifest::full_jump(&p).unwrap();
+    assert!(air > 2 * 16_777_216, "{air}");
+    let feel = &ts.summary(&r.diags)["feel"];
+    let milli = |n: i128, d: i64| i64::try_from(n * 1000 / i128::from(d)).unwrap_or(i64::MAX);
+    assert_eq!(feel["air_time_ms"].as_i64(), Some(milli(air, 240)), "{feel}");
+    assert_eq!(feel["jump_height_milli_tiles"].as_i64(), Some(milli(apex, mpe_core::U)), "{feel}");
+    let dist = milli(air * i128::from(p.run_speed), mpe_core::U);
+    assert_eq!(feel["jump_distance_milli_tiles"].as_i64(), Some(dist), "{feel}");
+    assert!(dist > 0);
 }

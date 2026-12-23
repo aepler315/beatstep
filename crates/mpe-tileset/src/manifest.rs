@@ -293,13 +293,62 @@ impl Tileset {
 pub fn feel(p: &PhysicsProfile) -> Value {
     let mut t = JumpTable::new(p, 8);
     let full = t.full_hold;
-    let apex = t.apex(full);
-    let air = i128::from(t.landing(full, 0).unwrap_or(0));
+    // The table stops sampling a flight after `MAX_FLIGHT_SAMPLES` ticks; a full jump still
+    // rising then has no landing in it, and its sampled apex is short. Those are worked out from
+    // the motion itself (SPEC-NOTES 45r).
+    let (apex, air) = match t.landing(full, 0) {
+        Some(air) => (i128::from(t.apex(full)), i128::from(air)),
+        None => full_jump(p).unwrap_or((i128::from(t.apex(full)), 0)),
+    };
     json!({
-        "jump_height_milli_tiles": milli(i128::from(apex), U),
+        "jump_height_milli_tiles": milli(apex, U),
         "jump_distance_milli_tiles": milli(air * i128::from(p.run_speed), U),
         "air_time_ms": milli(air, mpe_core::TICK_HZ),
     })
+}
+
+/// Apex (units) and landing tick (1-based, back at takeoff height) of a full-hold jump from flat
+/// ground with nothing in the way, worked out from the motion `mpe_physics::step` gives it
+/// rather than tick by tick: while held and rising, `vy` drops `gravity_up` a tick; from the
+/// last held tick on it drops `gravity_down` a tick to `-max_fall`; `y` moves by the new `vy`
+/// each tick. `None` for a profile that cannot jump.
+pub fn full_jump(p: &PhysicsProfile) -> Option<(i128, i128)> {
+    let v = i128::from(p.jump_velocity);
+    let gu = i128::from(p.gravity_up).max(1);
+    let gd = i128::from(p.gravity_down).max(1);
+    let m = i128::from(p.max_fall).max(1);
+    let n = i128::from(mpe_physics::full_hold_ticks(p));
+    if v <= 0 || n == 0 {
+        return None;
+    }
+    // Held ticks 0..n: vy = v - (t + 1)·gu, positive for all but the last, which lies in
+    // (-gu, 0] and may be clamped at -max_fall.
+    let k = n - 1;
+    let apex = k * v - gu * k * (k + 1) / 2;
+    let last = (v - n * gu).max(-m);
+    let y = apex + last;
+    if y <= 0 {
+        return Some((apex, n));
+    }
+    // After the hold, falling: vy_j = max(last - j·gd, -m). It reaches -m after `a` ticks.
+    let a = if last <= -m { 0 } else { (last + m + gd - 1) / gd };
+    let fall = |j: i128| j * last - gd * j * (j + 1) / 2;
+    let free = (a - 1).max(0);
+    if y + fall(free) <= 0 {
+        // Lands while still speeding up: the first j in 1..=free with y + fall(j) <= 0.
+        let (mut lo, mut hi) = (1, free);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if y + fall(mid) <= 0 {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        return Some((apex, n + lo));
+    }
+    let rest = y + fall(free);
+    Some((apex, n + free + (rest + m - 1) / m))
 }
 
 /// `num × 1000 / den` in i128, saturated to i64: an accepted physics block can be airborne for
