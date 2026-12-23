@@ -330,6 +330,12 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
         Err(d) => return Outcome::fail(vec![d]),
     };
     let level_key = level["level_key"].as_str().unwrap_or("");
+    // Decor seeds hash the key's bytes (`derive_seed`), which needs hex of even length: an
+    // imported key that is not would panic there (SPEC-NOTES 45u).
+    let hex = mpe_core::strip_id_prefix(level_key);
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Outcome::fail(vec![Diag::error("SKIN_BAD_LEVEL", "level_key is not a hexadecimal id")]);
+    }
     // From here on every size comes from the validated grid (at most 2^31 cells).
     let (w, h, o) = (u64::from(g.width), u64::from(g.height), i64::from(g.origin_ty));
     let (wi, hi) = (w as i64, h as i64);
