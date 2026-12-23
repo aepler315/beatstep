@@ -343,32 +343,16 @@ impl Track {
     /// structure (06).
     #[wasm_bindgen(constructor)]
     pub fn new(bytes: &[u8], name: &str) -> Result<Track, JsValue> {
-        let ing = mpe_ingest::ingest_bytes(bytes, Some(name));
-        let mut diags = serde_json::to_value(&ing.diags).unwrap_or(Value::Null);
-        let Some(ing) = ing.value else {
-            return Err(JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()));
-        };
-        let r = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
-        if let (Some(a), Value::Array(more)) = (serde_json::to_value(&r.diags).ok(), &mut diags) {
-            more.extend(a.as_array().cloned().unwrap_or_default());
-        }
-        let a = r.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
-        let s = mpe_structure::analyze_structure(&ing.canonical, &a.artifact, &[]);
-        if let (Some(d), Value::Array(more)) = (serde_json::to_value(&s.diags).ok(), &mut diags) {
-            more.extend(d.as_array().cloned().unwrap_or_default());
-        }
-        let structure =
-            s.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
-        Ok(Track {
-            source: ing.source,
-            beats: a.artifact,
-            structure,
-            meta: ing.meta,
-            diags,
-            pcm: ing.canonical.pcm,
-            excerpt: None,
-        })
+        Track::analyze(mpe_ingest::ingest_bytes(bytes, Some(name)))
     }
+
+    /// The browser fallback (ING-05): `interleaved` is what the browser decoded from
+    /// `bytes` at `rate`, used when the built-in decoder cannot read the file. The track carries
+    /// `ING_NONCANONICAL_DECODE` and `decode_path: browser_fallback` (SPEC-NOTES 57ad).
+    pub fn from_browser_pcm(bytes: &[u8], rate: u32, channels: u32, interleaved: Vec<f32>) -> Result<Track, JsValue> {
+        Track::analyze(mpe_ingest::ingest_pcm(bytes, rate, channels as usize, interleaved))
+    }
+
     pub fn rate(&self) -> u32 {
         self.source.rate
     }
@@ -486,6 +470,35 @@ impl Track {
             "title": v["title"], "tileset": v["tileset"], "diagnostics": d,
         })
         .to_string())
+    }
+}
+
+impl Track {
+    fn analyze(ing: mpe_core::Outcome<mpe_ingest::Ingested>) -> Result<Track, JsValue> {
+        let mut diags = serde_json::to_value(&ing.diags).unwrap_or(Value::Null);
+        let Some(ing) = ing.value else {
+            return Err(JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()));
+        };
+        let r = mpe_beat::analyze_beats(&ing.canonical, &mpe_beat::BeatParams::default());
+        if let (Some(a), Value::Array(more)) = (serde_json::to_value(&r.diags).ok(), &mut diags) {
+            more.extend(a.as_array().cloned().unwrap_or_default());
+        }
+        let a = r.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
+        let s = mpe_structure::analyze_structure(&ing.canonical, &a.artifact, &[]);
+        if let (Some(d), Value::Array(more)) = (serde_json::to_value(&s.diags).ok(), &mut diags) {
+            more.extend(d.as_array().cloned().unwrap_or_default());
+        }
+        let structure =
+            s.value.ok_or_else(|| JsValue::from_str(&serde_json::json!({"diagnostics": diags}).to_string()))?;
+        Ok(Track {
+            source: ing.source,
+            beats: a.artifact,
+            structure,
+            meta: ing.meta,
+            diags,
+            pcm: ing.canonical.pcm,
+            excerpt: None,
+        })
     }
 }
 

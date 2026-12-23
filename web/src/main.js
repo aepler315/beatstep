@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced, wantsBrowserDecode } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -128,7 +128,22 @@ $('file').addEventListener('change', async (e) => {
     // The analysis replaces the worker's track, which a running session reads its audio from,
     // so that session ends first (SPEC-NOTES 57r).
     endSession();
-    const r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
+    let r;
+    try {
+      r = await ask({ type: 'analyze', bytes, name: f.name }, [bytes]);
+    } catch (err) {
+      // The built-in decoder cannot read it (an Opus file, say): the browser decodes it and the
+      // engine analyses that audio, labelled as browser-decoded (ING-05, SPEC-NOTES 57ad).
+      if (!err || !err.bytes || !wantsBrowserDecode(err.error)) throw err;
+      if (!current()) return;
+      status(`Decoding ${f.name} in the browser…`);
+      const pcm = await browserDecode(new OfflineAudioContext(1, 1, 48000), err.bytes);
+      if (!current()) return;
+      r = await ask(
+        { type: 'analyze_pcm', bytes: err.bytes, name: f.name, rate: pcm.rate, channels: pcm.channels, pcm: pcm.interleaved },
+        [err.bytes, pcm.interleaved.buffer],
+      );
+    }
     if (!current()) {
       // An overtaken pick that decoded still replaced the worker's track, so the song before it
       // has no audio left: it stops being playable in case the later pick fails (SPEC-NOTES 57s).
@@ -144,7 +159,9 @@ $('file').addEventListener('change', async (e) => {
     state.song = { name: f.name, beats: r.beats, beatsV: beats, structure: r.structure, rate: r.rate, channels: r.channels, frames: r.frames, read: read0, frames0: r.frames, read0, rev: r.rev };
     const n = beats.beats.length;
     const bpm = n > 1 ? Math.round((60 * SR * (n - 1)) / (beats.beats[n - 1] - beats.beats[0])) : 0;
-    status(`${f.name}: ${n} beats, about ${bpm} BPM. Pick a difficulty and generate.`);
+    const browser = JSON.parse(r.diagnostics || '[]').some((d) => d.code === 'ING_NONCANONICAL_DECODE');
+    const note = browser ? ' Your browser decoded it, so the level may differ slightly on other devices.' : '';
+    status(`${f.name}: ${n} beats, about ${bpm} BPM.${note} Pick a difficulty and generate.`);
     state.analyzing = false;
     await generate();
   } catch (err) {
