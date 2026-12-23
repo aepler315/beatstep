@@ -1,0 +1,40 @@
+// Offline app shell (13 sec 8): caches the shell, the engine and the default tileset. Nothing
+// else goes over the network unless the player asks for it.
+// Cache Storage is shared by the whole origin: only caches named with this prefix are Beatstep's,
+// and only those are cleaned up when a new version takes over (SPEC-NOTES 57u).
+const PREFIX = 'beatstep-shell-';
+const CACHE = 'beatstep-shell-v16';
+const SHELL = [
+  './',
+  'index.html',
+  'style.css',
+  'manifest.webmanifest',
+  'src/main.js',
+  'src/audio.js',
+  'src/chunks.js',
+  'src/input.js',
+  'src/frame.js',
+  'src/render.js',
+  'src/calib.js',
+  'src/worker.js',
+  'src/tilesets.js',
+  'pkg/mpe_wasm.js',
+  'pkg/mpe_wasm_bg.wasm',
+  'assets/default.mptiles',
+];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin || e.request.method !== 'GET') return;
+  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)));
+});

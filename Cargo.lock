@@ -213,6 +213,7 @@ dependencies = [
  "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
+ "mpe-score",
  "mpe-tileset",
  "serde_json",
 ]
@@ -257,6 +258,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpe-runtime"
+version = "0.1.0"
+dependencies = [
+ "mpe-core",
+ "mpe-gen",
+ "mpe-physics",
+ "mpe-score",
+ "serde_json",
+]
+
+[[package]]
+name = "mpe-score"
+version = "0.1.0"
+dependencies = [
+ "mpe-core",
+ "mpe-gen",
+ "mpe-physics",
+ "serde_json",
+]
+
+[[package]]
 name = "mpe-tileset"
 version = "0.1.0"
 dependencies = [
@@ -279,6 +301,8 @@ dependencies = [
  "mpe-gen",
  "mpe-ingest",
  "mpe-physics",
+ "mpe-runtime",
+ "mpe-score",
  "mpe-tileset",
  "serde_json",
  "wasm-bindgen",

@@ -1,0 +1,13 @@
+[package]
+name = "mpe-runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Game runtime: song clock, fixed-tick stepping, input rollback, respawn and resync (spec 13)"
+
+[dependencies]
+mpe-core.workspace = true
+mpe-physics.workspace = true
+mpe-gen.workspace = true
+mpe-score.workspace = true
+serde_json.workspace = true

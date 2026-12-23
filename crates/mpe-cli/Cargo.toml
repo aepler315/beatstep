@@ -13,6 +13,7 @@ path = "src/main.rs"
 mpe-core.workspace = true
 mpe-physics.workspace = true
 mpe-gen.workspace = true
+mpe-score.workspace = true
 mpe-tileset.workspace = true
 mpe-ingest.workspace = true
 mpe-beat.workspace = true

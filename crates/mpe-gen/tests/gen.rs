@@ -660,6 +660,39 @@ fn runner_matches_physics_for_slow_acceleration() {
     }
 }
 
+/// The stand-in structure (until M6) gives a verified level for a song whose first downbeat
+/// is not beat 0 and whose meter changes once.
+#[test]
+fn stand_in_structure_from_downbeats_verifies() {
+    let mut b = synth_beats(128, 300, 5, &[]);
+    let downs: Vec<usize> = (2..140).step_by(4).chain((142..300).step_by(3)).collect();
+    b["downbeats"] = serde_json::json!(downs);
+    let s = mpe_gen::synth::structure_from_beats(&b);
+    assert_eq!(s["bars"][0]["start_beat"], 2);
+    assert_eq!(s["bars"][35]["meter"], 3);
+    assert_eq!(s["id"], mpe_core::content_id(&s).unwrap().as_str());
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    for d in 1..=5 {
+        let o = gen_with(&b, &s, &p, &rules, &GenParams::with(d, 0));
+        assert_eq!(o.report["passed"], true, "d{d}: {}", o.report["failures"]);
+    }
+}
+
+/// A downbeat index past the beats is dropped while still the full integer, so 2^32 + 1 cannot
+/// wrap to beat 1 on wasm32 and the stand-in structure is the same on every target: here the
+/// fallback of a bar every 4 beats (SPEC-NOTES 57ac).
+#[test]
+fn stand_in_structure_drops_downbeats_past_the_beats_on_every_target() {
+    let mut b = synth_beats(120, 16, 5, &[]);
+    b["downbeats"] = serde_json::json!([4_294_967_297u64]);
+    let s = mpe_gen::synth::structure_from_beats(&b);
+    let starts: Vec<i64> = s["bars"].as_array().unwrap().iter().map(|x| x["start_beat"].as_i64().unwrap()).collect();
+    assert_eq!(starts, vec![0, 4, 8, 12]);
+    b["downbeats"] = serde_json::json!([]);
+    assert_eq!(mpe_gen::synth::structure_from_beats(&b)["id"], s["id"]);
+}
+
 /// Imported structure counts and indexes are bounded against the arrays they index while still
 /// `u64`, because `as usize` truncates on 32-bit targets (2^32 would become 0 in wasm32). Each
 /// huge value resolves exactly like the bounded one. A phrase of `u64::MAX` bars overflowed
