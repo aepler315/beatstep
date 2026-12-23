@@ -177,19 +177,20 @@ fn long_song_model(bars: Vec<(usize, usize)>, v: Vec<[f64; features::DIM]>, diag
         })
         .collect();
     let norms: Vec<f64> = means.iter().map(ssm::norm).collect();
-    m.sigma = (0..means.len())
-        .map(|i| {
-            (0..means.len())
-                .map(|j| {
-                    if i == j {
-                        1.0
-                    } else {
-                        (ssm::cos_shift(&means[i], norms[i], &means[j], norms[j], 0) + 1.0) / 2.0
-                    }
-                })
-                .collect()
-        })
-        .collect();
+    // Transposition-invariant like `segment::sigma`: the best of the 12 chroma rotations, worked
+    // out once per pair and mirrored so the matrix stays exactly symmetric (SPEC-NOTES 68g).
+    let s = means.len();
+    m.sigma = vec![vec![1.0; s]; s];
+    for i in 0..s {
+        for j in i + 1..s {
+            let best = (0..12)
+                .map(|r| ssm::cos_shift(&means[i], norms[i], &means[j], norms[j], r))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let sig = (best + 1.0) / 2.0;
+            m.sigma[i][j] = sig;
+            m.sigma[j][i] = sig;
+        }
+    }
     let cl = segment::cluster(&m.sigma, segment::THETA);
     for (sec, c) in m.sections.iter_mut().zip(cl) {
         sec.2 = c;
@@ -609,6 +610,44 @@ mod tests {
         let beats = json!({"id": "beats", "beats": (0..4 * k as i64).collect::<Vec<_>>()});
         let art = assemble(&m, &beats, 4 * k as i64 * 11_025, &mut diags);
         check(&art).unwrap();
+    }
+
+    #[test]
+    fn the_long_song_fallback_matches_a_section_in_another_key() {
+        // Sections A, A a semitone up, and B, repeating, past the bar limit. A and its
+        // transposition differ only in chroma (σ 0.5 at rotation 0, 1.0 a semitone over), so
+        // they share a label; B has other timbre and gets its own.
+        let k = 5000;
+        let a: [f64; features::DIM] = std::array::from_fn(|i| if i == 0 { 1.0 } else { 0.0 });
+        let up: [f64; features::DIM] = std::array::from_fn(|i| if i == 1 { 1.0 } else { 0.0 });
+        let b: [f64; features::DIM] = std::array::from_fn(|i| {
+            if i == 0 {
+                0.1
+            } else if i >= 12 {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let v: Vec<_> = (0..k)
+            .map(|bar| match (bar / LONG_SECTION_BARS) % 3 {
+                0 => a,
+                1 => up,
+                _ => b,
+            })
+            .collect();
+        let bars: Vec<(usize, usize)> = (0..k).map(|bar| (4 * bar, 4)).collect();
+        let mut diags = Diagnostics::new();
+        let m = long_song_model(bars, v, &mut diags);
+        assert_eq!(m.sections[0].2, m.sections[1].2, "a section in another key keeps its label");
+        assert_eq!(m.sections[0].2, m.sections[3].2);
+        assert_ne!(m.sections[0].2, m.sections[2].2);
+        assert_eq!(m.sections[2].2, m.sections[5].2);
+        for (i, row) in m.sigma.iter().enumerate() {
+            for (j, x) in row.iter().enumerate() {
+                assert_eq!(x.to_bits(), m.sigma[j][i].to_bits(), "σ is symmetric");
+            }
+        }
     }
 
     #[test]

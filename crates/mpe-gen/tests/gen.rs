@@ -1305,3 +1305,38 @@ fn a_slow_falling_jump_is_followed_to_its_landing() {
         e => panic!("{e:?}"),
     }
 }
+
+/// An imported `forgiveness_ms` of any size generates a level with a warning instead of
+/// overflowing when it becomes ticks (SPEC-NOTES 34r).
+#[test]
+fn huge_forgiveness_values_are_bounded_not_an_overflow() {
+    let p = physics();
+    let rules = TileRules::default_for(&p.id());
+    let (beats, structure) = (fixture("beats_click_120"), fixture("structure_ABABCB"));
+    let pid = p.id();
+    let run = |f: i64| {
+        let mut params = GenParams::with(3, 0);
+        params.forgiveness_ms = Some(f);
+        let inp = mpe_gen::GenInput {
+            beats: &beats,
+            beats_id: "sha256:00",
+            structure: &structure,
+            structure_id: "sha256:00",
+            override_id: None,
+            physics: &p,
+            physics_id: &pid,
+            rules: &rules,
+            params: &params,
+            check_softlocks: true,
+            transfer: None,
+        };
+        mpe_gen::generate(&inp)
+    };
+    for f in [i64::MAX, i64::MIN, mpe_gen::MAX_FORGIVENESS_MS + 1, -1] {
+        let out = run(f);
+        assert!(out.diags.iter().any(|d| d.code == "GEN_PARAM_UNUSUAL"), "{f}: {:?}", out.diags);
+        assert!(out.value.is_some(), "{f}: {:?}", out.diags);
+    }
+    let ok = run(120);
+    assert!(!ok.diags.iter().any(|d| d.code == "GEN_PARAM_UNUSUAL"), "{:?}", ok.diags);
+}

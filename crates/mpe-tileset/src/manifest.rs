@@ -679,6 +679,9 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
 
     // Tiles.
     let mut tiles: Vec<Tile> = Vec::new();
+    // Keys of the tiles kept so far, so a duplicate is found without walking the list (65 536
+    // tiles took about 2 * 10^9 comparisons that way).
+    let mut kept: BTreeSet<String> = BTreeSet::new();
     let tlist = obj.get("tiles").and_then(|a| a.as_array()).cloned().unwrap_or_default();
     let tile_fields = ["key", "role", "atlas", "rect", "frames", "anim", "fps", "autotile", "zone", "weight", "anchor"];
     for (i, t) in tlist.iter().enumerate() {
@@ -692,7 +695,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
             c.warn("TS_FIELD", format!("{path}.key"), "tile key must be 1–64 of a-z 0-9 _ . -; tile ignored");
             continue;
         };
-        if tiles.iter().any(|x| x.key == key) {
+        if kept.contains(key) {
             c.warn(
                 "TS_DUPLICATE_KEY",
                 format!("{path}.key"),
@@ -784,6 +787,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
                 Anchor::Any
             }
         };
+        kept.insert(key.to_string());
         tiles.push(Tile {
             key: key.to_string(),
             role,

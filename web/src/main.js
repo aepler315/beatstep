@@ -443,9 +443,9 @@ async function play() {
   $('resume').onclick = () => {
     const at = ctx.currentTime + 0.1;
     if (respawnHeld) {
+      // The frame loop counts in once the death fade is over, as it does on a visible page
+      // (13 sec 4, SPEC-NOTES 57aa).
       respawnHeld = false;
-      const s = game.respawn(at * 1e6);
-      player.start(s, at, assists.speed_permille);
     } else {
       const s = game.pause(ctxNow(performance.now()));
       game.start(at * 1e6, s);

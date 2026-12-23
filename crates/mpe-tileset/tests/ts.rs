@@ -1161,3 +1161,41 @@ fn skinning_resolves_collision_art_once_per_zone_and_role() {
     assert!(pal.iter().all(|k| k.is_empty() || k == "ground"), "{pal:?}");
     assert!(took.as_secs() < 10, "skinning took {took:?}");
 }
+
+#[test]
+fn duplicate_tile_keys_are_found_quickly_and_only_among_kept_tiles() {
+    // A duplicate keeps the first kept tile; a tile that was ignored does not claim its key.
+    let mut m = minimal();
+    let tiles = m["tiles"].as_array_mut().unwrap();
+    tiles.push(json!({"key": "wall", "role": "nonsense", "atlas": 0, "rect": [0, 0, 16, 16]}));
+    tiles.push(json!({"key": "wall", "role": "solid", "atlas": 0, "rect": [16, 0, 16, 16]}));
+    tiles.push(json!({"key": "spikes", "role": "solid", "atlas": 0, "rect": [0, 0, 16, 16]}));
+    let r = load(&package(&m, &[]));
+    let ts = r.value.unwrap();
+    let wall: Vec<_> = ts.tiles.iter().filter(|t| t.key == "wall").collect();
+    assert_eq!(wall.len(), 1);
+    let spikes: Vec<_> = ts.tiles.iter().filter(|t| t.key == "spikes").collect();
+    assert_eq!(spikes.len(), 1);
+    assert_eq!(spikes[0].role, mpe_tileset::Role::Hazard);
+    let dups: Vec<_> = r.diags.iter().filter(|d| d.code == "TS_DUPLICATE_KEY").collect();
+    assert_eq!(dups.len(), 1, "{dups:?}");
+    assert!(dups[0].message.contains("spikes"));
+
+    // The most tiles a package may hold, all distinct: checking each key against every earlier
+    // one took about 2 * 10^9 comparisons (11 sec 8).
+    use mpe_tileset::manifest::{MAX_MANIFEST, MAX_TILES};
+    let mut m = minimal();
+    let tiles = m["tiles"].as_array_mut().unwrap();
+    let keep: Vec<Value> = tiles.drain(..).collect();
+    let mut list: Vec<Value> = (0..MAX_TILES - keep.len())
+        .map(|i| json!({"key": format!("{i:x}"), "role": "decor", "rect": [0, 0, 16, 16]}))
+        .collect();
+    list.extend(keep);
+    m["tiles"] = Value::Array(list);
+    assert!(serde_json::to_vec(&m).unwrap().len() < MAX_MANIFEST);
+    let t = std::time::Instant::now();
+    let ts = load(&package(&m, &[])).value.unwrap();
+    let took = t.elapsed();
+    assert_eq!(ts.tiles.len(), MAX_TILES);
+    assert!(took.as_secs() < 10, "loading took {took:?}");
+}

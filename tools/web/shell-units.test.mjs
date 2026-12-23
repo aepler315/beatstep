@@ -791,4 +791,21 @@ await check('hiding the page during a death fade holds the respawn', async () =>
   assert.equal(hiddenPause(g(false, false)), null, 'paused already or finished: nothing to hold');
 });
 
+await check('a start during a death fade cancels the fade, so its stop does not cut the new playback', async () => {
+  const ctx = fakeCtx();
+  ctx.createBuffer = () => ({ copyToChannel() {} });
+  const sources = ctx.createBufferSource;
+  ctx.createBufferSource = () => Object.assign(sources(), { playbackRate: { value: 1 } });
+  const player = new Player(ctx, pcm);
+  player.start(0, 0);
+  player.fadeOut(0.02);
+  player.start(500000, 0.1);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(player.anchor, 'the new playback keeps its anchor');
+  assert.equal(player.gain.gain.value, 1, 'the volume is back');
+  player.fadeOut(0.02);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(player.anchor, null, 'a fade left alone still stops');
+});
+
 console.log(`shell units: ${checks} checks passed`);
