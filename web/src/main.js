@@ -4,7 +4,7 @@
 import init, { Game, TilesetView, core_version } from '../pkg/mpe_wasm.js';
 import { Player, ctxUsAt, outputLatencyUs } from './audio.js';
 import { Controls } from './input.js';
-import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, trackReplaced, wantsBrowserDecode, warningNotes } from './frame.js';
+import { StoredNumber, afterBoot, applyInput, beatAt, begin, browserDecode, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, stepFrame, shareWait, trackReplaced, wantsBrowserDecode, warningNotes } from './frame.js';
 import { Renderer } from './render.js';
 import { runTapTest } from './calib.js';
 import { accept, fetchTileset } from './tilesets.js';
@@ -294,8 +294,9 @@ $('sharefile').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  if (!state.song) {
-    status('Pick your copy of the song first, then open the share.');
+  const wait = shareWait(state.song, state.analyzing);
+  if (wait) {
+    status(wait);
     return;
   }
   try {
