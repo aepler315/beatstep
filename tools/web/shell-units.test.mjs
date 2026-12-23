@@ -833,7 +833,7 @@ await check('a file only the browser can decode is decoded there and interleaved
   assert.deepEqual(Array.from(pcm.interleaved), Array.from(new Float32Array([0.1, -0.1, 0.2, -0.2, 0.3, -0.3])));
 });
 
-await check('an analysis and a tileset keep their warnings to show until dismissed', () => {
+await check('an analysis, a tileset and a level keep their warnings to show until dismissed', () => {
   const diags = JSON.stringify([
     { level: 'warning', code: 'ING_PARTIAL_DECODE', message: 'Part of this file is damaged; the readable part was used.' },
     { level: 'info', code: 'ING_NO_GAPLESS_INFO', message: 'no padding info' },
@@ -844,6 +844,8 @@ await check('an analysis and a tileset keep their warnings to show until dismiss
   assert.deepEqual(warningNotes('[]'), []);
   assert.deepEqual(warningNotes(undefined), []);
   assert.deepEqual(warningNotes('not json'), []);
+  // A level's warnings from generation, such as dropped actions, are kept the same way.
+  assert.deepEqual(warningNotes([{ level: 'warning', code: 'GEN_FALLBACK', message: '3 planned actions had no jump that fits' }]), ['3 planned actions had no jump that fits']);
   // A tileset's diagnostics come as a list.
   assert.deepEqual(warningNotes([{ level: 'warning', code: 'TS_PHYSICS_FALLBACK', message: 'default physics used' }, { level: 'info', code: 'X' }]), ['default physics used']);
 });

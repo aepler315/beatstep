@@ -48,18 +48,19 @@ function status(text) {
   $('status').textContent = text;
 }
 
-// Warnings about the loaded song and tileset stay up past later status lines until dismissed;
-// picking another song or tileset replaces its own (SPEC-NOTES 57ah, 57aj).
-const notes = { song: [], tileset: [] };
+// Warnings about the loaded song, tileset and level stay up past later status lines until
+// dismissed; a new song, tileset or level replaces its own (SPEC-NOTES 57ah, 57aj, 57al).
+const notes = { song: [], tileset: [], level: [] };
 function showNotes(kind, list) {
   notes[kind] = list;
-  const all = [...notes.song, ...notes.tileset];
+  const all = [...notes.song, ...notes.tileset, ...notes.level];
   $('notelist').replaceChildren(...all.map((n) => Object.assign(document.createElement('li'), { textContent: n })));
   $('notes').hidden = all.length === 0;
 }
 $('notesclose').addEventListener('click', () => {
   notes.song = [];
-  showNotes('tileset', []);
+  notes.tileset = [];
+  showNotes('level', []);
 });
 
 /** Ends the running play session, if any, before the level or tileset it plays is replaced. */
@@ -183,6 +184,7 @@ async function generate() {
   if (!state.song) return;
   const d = Number($('difficulty').value);
   status(`Generating difficulty ${d}…`);
+  showNotes('level', []);
   const rev = songRev;
   const gen = ++genRev;
   const r = await ask({ type: 'generate', beats: state.song.beats, structure: state.song.structure, tileset: state.tileset ? state.tileset.slice() : [], difficulty: d });
@@ -198,10 +200,13 @@ async function generate() {
   }
   endSession();
   state.level = out;
-  const skin = state.view ? JSON.parse(state.view.skin(JSON.stringify(out.level))).skin : null;
-  state.renderer.setLevel(out.level, skin, out.physics);
+  const skinned = state.view ? JSON.parse(state.view.skin(JSON.stringify(out.level))) : null;
+  state.renderer.setLevel(out.level, skinned ? skinned.skin : null, out.physics);
   const passed = out.report && out.report.passed;
   status(`Level ready (${out.level.actions.length} actions, ${passed ? 'verified' : 'verification failed'}). Press Play.`);
+  // Warnings from building and skinning this level (dropped actions, decor left plain) stay up
+  // beside the song's and tileset's until dismissed (SPEC-NOTES 57al).
+  showNotes('level', [...warningNotes(out.diagnostics), ...warningNotes(skinned && skinned.diagnostics)].map((m) => `Level: ${m}`));
   playReady(true);
 }
 $('difficulty').addEventListener('change', generate);
