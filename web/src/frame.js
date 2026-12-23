@@ -204,8 +204,10 @@ export function begin(game, player, s0, atS, speedPermille, hidden) {
  * (SPEC-NOTES 57y), and `null` when nothing runs. Either pause waits for Resume.
  */
 export function hiddenPause(game) {
-  if (game.playing()) return 'play';
+  // A death found while rolling back can leave the session waiting for its respawn before the
+  // next frame reports it, while the song still plays: that respawn is held too (SPEC-NOTES 57ak).
   if (game.waiting_for_respawn()) return 'respawn';
+  if (game.playing()) return 'play';
   return null;
 }
 
