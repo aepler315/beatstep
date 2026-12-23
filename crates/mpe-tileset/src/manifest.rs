@@ -640,6 +640,7 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
     let mut budget = MAX_PIXELS;
     let mut atlases = Vec::new();
     let mut atlas_files = Vec::new();
+    let mut digests: BTreeMap<String, String> = BTreeMap::new();
     let alist = obj.get("atlases").and_then(|a| a.as_array()).cloned().unwrap_or_default();
     if alist.is_empty() {
         c.warn("TS_FIELD", "atlases", "no atlases; the default tileset's art is used");
@@ -659,8 +660,9 @@ pub fn load(bytes: &[u8]) -> Outcome<Tileset> {
             continue;
         };
         if let Some(want) = a.get("sha256").and_then(|s| s.as_str()) {
-            let have = format!("sha256:{}", sha256_hex(data));
-            if mpe_core::strip_id_prefix(want) != mpe_core::strip_id_prefix(&have) {
+            // Each file is hashed once, however many atlases name it (SPEC-NOTES 45q).
+            let have = digests.entry(file.to_string()).or_insert_with(|| format!("sha256:{}", sha256_hex(data)));
+            if mpe_core::strip_id_prefix(want) != mpe_core::strip_id_prefix(have) {
                 c.warn("TS_CHECKSUM", format!("{path}.sha256"), format!("{file} does not match its sha256"));
             }
         }

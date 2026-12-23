@@ -1197,3 +1197,24 @@ fn duplicate_tile_keys_are_found_quickly_and_only_among_kept_tiles() {
     assert_eq!(ts.tiles.len(), MAX_TILES);
     assert!(took.as_secs() < 10, "loading took {took:?}");
 }
+
+#[test]
+fn a_file_named_by_many_atlases_is_hashed_once() {
+    // 450 atlases name one stored 32 MiB file that is not a PNG, each with a checksum that does
+    // not match: every reference still warns, but the file is hashed once, not 450 times
+    // (about 15 GB of hashing; 11 sec 8).
+    let mut m = minimal();
+    let mut atlases = vec![json!({"file": "atlas.png"})];
+    atlases.extend((0..450).map(|_| json!({"file": "big.png", "sha256": format!("sha256:{}", "0".repeat(64))})));
+    m["atlases"] = Value::Array(atlases);
+    let mj = serde_json::to_vec(&m).unwrap();
+    let png = atlas(64, 64);
+    let big = vec![7u8; 32 << 20];
+    let pkg = zip::write(&[("tileset.json", &mj), ("atlas.png", &png), ("big.png", &big)], false);
+    let t = std::time::Instant::now();
+    let r = load(&pkg);
+    let took = t.elapsed();
+    assert!(r.value.is_some(), "{:?}", r.diags.first());
+    assert_eq!(r.diags.iter().filter(|d| d.code == "TS_CHECKSUM").count(), 450);
+    assert!(took.as_secs() < 3, "loading took {took:?}");
+}
