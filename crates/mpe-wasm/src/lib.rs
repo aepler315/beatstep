@@ -158,6 +158,12 @@ impl Game {
         self.s.level().section_div.get(section as usize).map_or(1, |&d| d.clamp(1, 4) as u32)
     }
 
+    /// The section the beat cue should show (12 sec 6): the one a press is judged in now, that
+    /// of the platform the player stands on, else `heard`, the section playing (SPEC-NOTES 57ag).
+    pub fn cue_section(&self, heard: u32) -> u32 {
+        self.s.judging_section().and_then(|s| u32::try_from(s).ok()).unwrap_or(heard)
+    }
+
     /// Song time of the level's first tick, where playback starts.
     pub fn start_song_us(&self) -> f64 {
         mpe_score::tick_us(self.s.level().start_tick) as f64

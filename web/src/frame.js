@@ -279,3 +279,26 @@ export async function browserDecode(ctx, bytes) {
   }
   return { rate: b.sampleRate, channels: ch, interleaved: out };
 }
+
+/**
+ * The warnings an analysis returned, as messages to show until the player dismisses them
+ * (SPEC-NOTES 57ah): a partial decode, a browser decode, low beat confidence and the like. Info
+ * notes are left out, and each code is listed once. `diagnostics` is the worker's JSON text.
+ */
+export function songNotes(diagnostics) {
+  let list;
+  try {
+    list = JSON.parse(diagnostics || '[]');
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const d of list) {
+    if (!d || d.level === 'info' || seen.has(d.code)) continue;
+    seen.add(d.code);
+    out.push(String(d.message || d.code));
+  }
+  return out;
+}

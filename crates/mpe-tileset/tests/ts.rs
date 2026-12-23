@@ -1267,3 +1267,20 @@ fn feel_past_the_sampled_flight_is_worked_out() {
     assert_eq!(feel["jump_distance_milli_tiles"].as_i64(), Some(dist), "{feel}");
     assert!(dist > 0);
 }
+
+#[test]
+fn decor_with_no_drawable_atlas_is_never_placed() {
+    // A heavy background decor tile on an atlas the package does not have keeps its frames at
+    // load, but has nothing to draw: decor skips it like collision and sprites do (SPEC-NOTES 45t).
+    let mut m = minimal();
+    let t = m["tiles"].as_array_mut().unwrap();
+    t.push(json!({"key": "ghost", "role": "decor", "atlas": 5, "rect": [0, 0, 16, 16], "anchor": "background", "weight": 1000}));
+    t.push(json!({"key": "cloud", "role": "decor", "atlas": 0, "rect": [0, 0, 16, 16], "anchor": "background", "weight": 50}));
+    let r = load(&package(&m, &[]));
+    let ts = r.value.unwrap();
+    assert!(!ts.drawable(ts.tiles.iter().find(|t| t.key == "ghost").unwrap()));
+    let s = skin(&long_level(), &ts).value.unwrap();
+    let pal: Vec<String> = serde_json::from_value(s["palette"].clone()).unwrap();
+    assert!(!pal.iter().any(|k| k == "ghost"), "{pal:?}");
+    assert!(pal.iter().any(|k| k == "cloud"), "{pal:?}");
+}
