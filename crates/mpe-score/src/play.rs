@@ -189,6 +189,12 @@ pub struct Player {
 }
 
 impl Player {
+    /// The action whose platform the player stands on, or last stood on while in the air: a
+    /// press is judged against it (12 sec 3), so the beat cue shows its section's grid.
+    pub fn standing_on(&self) -> Option<usize> {
+        self.stand
+    }
+
     pub fn new(cx: &Ctx) -> Player {
         let b = cx.level.spawn_body();
         let stand =
@@ -292,15 +298,17 @@ impl Player {
                 }
             }
         }
-        if level.at_goal(&b, p) {
-            self.cleared = true;
-            self.events_len = out.len();
-            return Stepped::Goal;
-        }
+        // A step that kills is a death even when it also crosses the goal, as in the generator's
+        // verifier (SPEC-NOTES 57af).
         if b.dead {
             self.respawn(cx, out);
             self.events_len = out.len();
             return Stepped::Died;
+        }
+        if level.at_goal(&b, p) {
+            self.cleared = true;
+            self.events_len = out.len();
+            return Stepped::Goal;
         }
         self.events_len = out.len();
         Stepped::Played

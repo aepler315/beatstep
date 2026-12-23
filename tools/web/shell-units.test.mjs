@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, begin, browserDecode, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced, wantsBrowserDecode } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, begin, browserDecode, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, songNotes, startUp, trackReplaced, wantsBrowserDecode } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -829,6 +829,19 @@ await check('a file only the browser can decode is decoded there and interleaved
   assert.equal(pcm.rate, 44100);
   assert.equal(pcm.channels, 2);
   assert.deepEqual(Array.from(pcm.interleaved), Array.from(new Float32Array([0.1, -0.1, 0.2, -0.2, 0.3, -0.3])));
+});
+
+await check('an analysis keeps its warnings to show until dismissed', () => {
+  const diags = JSON.stringify([
+    { level: 'warning', code: 'ING_PARTIAL_DECODE', message: 'Part of this file is damaged; the readable part was used.' },
+    { level: 'info', code: 'ING_NO_GAPLESS_INFO', message: 'no padding info' },
+    { level: 'warning', code: 'BEAT_LOW_CONFIDENCE', message: 'The beat is hard to find.' },
+    { level: 'warning', code: 'BEAT_LOW_CONFIDENCE', message: 'The beat is hard to find.' },
+  ]);
+  assert.deepEqual(songNotes(diags), ['Part of this file is damaged; the readable part was used.', 'The beat is hard to find.']);
+  assert.deepEqual(songNotes('[]'), []);
+  assert.deepEqual(songNotes(undefined), []);
+  assert.deepEqual(songNotes('not json'), []);
 });
 
 console.log(`shell units: ${checks} checks passed`);

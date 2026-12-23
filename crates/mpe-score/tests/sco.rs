@@ -597,3 +597,31 @@ fn beat_indexes_past_u32_are_reported_as_given() {
     let j = r["judgments"].as_array().unwrap().iter().find(|j| j["action"] == i).unwrap();
     assert_eq!(j["beat_index"].as_u64(), Some(4_294_967_297), "{j}");
 }
+
+/// A tick that carries the body past the goal and into a hazard is a death, as in the
+/// generator's verifier: the clear is not awarded and the run respawns (13 sec 4, SPEC-NOTES 57af).
+#[test]
+fn dying_on_the_tick_that_reaches_the_goal_is_a_death() {
+    use mpe_core::grid::{EMPTY, HAZARD};
+    use mpe_physics::sim::col;
+    let f = fx(3);
+    let l = f.l();
+    let golden = l.golden_trace(&f.p);
+    let k = golden.iter().position(|b| l.at_goal(b, &f.p)).expect("the golden path reaches the goal");
+    let row = col(golden[k].y);
+    assert!(!l.at_goal(&golden[k - 1], &f.p));
+    let mut grid = l.grid.clone();
+    assert_eq!(grid.get(l.goal.0, row), EMPTY);
+    grid.set(l.goal.0, row, HAZARD);
+    let mut level = f.level.clone();
+    level["grid"]["rle"] = Value::from(grid.encode_rle());
+    let l2 = Level::from_json(&level).unwrap();
+    let song = f.song();
+    let run = play(&l2, &f.p, &song, &l2.golden_events(&song), Some(k as u64 + 10), Assists::default(), &golden, false);
+    assert!(run.deaths >= 1, "the lethal step is a death");
+    let first = run.events.iter().find_map(|e| match e {
+        RunEvent::Respawn { tick, .. } => Some(*tick),
+        _ => None,
+    });
+    assert_eq!(first, Some(l.start_tick + k as i64), "{:?}", run.events.last());
+}
