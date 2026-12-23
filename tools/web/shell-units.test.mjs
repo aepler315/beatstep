@@ -789,6 +789,8 @@ await check('hiding the page during a death fade holds the respawn', async () =>
   // dead: the game is paused for the fade, so the play pause did not apply before
   assert.equal(hiddenPause(g(false, true)), 'respawn');
   assert.equal(hiddenPause(g(false, false)), null, 'paused already or finished: nothing to hold');
+  // a death found while rolling back: still playing, already waiting for the respawn
+  assert.equal(hiddenPause(g(true, true)), 'respawn', 'the pending respawn is held');
 });
 
 await check('a start during a death fade cancels the fade, so its stop does not cut the new playback', async () => {
