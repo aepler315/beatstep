@@ -283,7 +283,8 @@ impl<'a> Geo<'a> {
         min_flight: i64,
         spawn_x: i64,
     ) -> Geo<'a> {
-        let window_ms = params.forgiveness_ms.unwrap_or(diff.window_ms);
+        // An imported value is bounded before it becomes ticks (SPEC-NOTES 34r).
+        let window_ms = params.forgiveness_ms.map_or(diff.window_ms, |f| f.clamp(0, crate::MAX_FORGIVENESS_MS));
         let body_tiles = ceil_div(p.hitbox_h as i64, U);
         Geo {
             p,
