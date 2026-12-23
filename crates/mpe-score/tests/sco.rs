@@ -625,3 +625,51 @@ fn dying_on_the_tick_that_reaches_the_goal_is_a_death() {
     });
     assert_eq!(first, Some(l.start_tick + k as i64), "{:?}", run.events.last());
 }
+
+/// Each jump action owns the platform its golden jump actually takes off from, also when the
+/// golden press is buffered before the previous jump lands: the body at the press tick is still
+/// in the air, so ownership looks for the grounded tick the jump leaves from. The golden run then
+/// attributes one takeoff to every jump action, in order (12 sec 2, SPEC-NOTES 57ai).
+#[test]
+fn a_buffered_golden_press_owns_the_platform_it_takes_off_from() {
+    let takeoffs = |run: &Run| -> Vec<usize> {
+        run.events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::Takeoff { action, .. } => Some(*action),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut checked = 0;
+    for d in 1..=3u8 {
+        let f = fx(d);
+        let l0 = f.l();
+        let jumps: Vec<usize> = (0..l0.actions.len()).filter(|&i| l0.actions[i].jump).collect();
+        for w in jumps.windows(2) {
+            let (prev, i) = (w[0], w[1]);
+            // Press a few ticks before the previous jump lands, inside the jump buffer.
+            let press = l0.actions[prev].land_tick - 4;
+            if press <= l0.actions[prev].tick + l0.actions[prev].hold {
+                continue;
+            }
+            let mut level = f.level.clone();
+            let shift = l0.actions[i].tick - press;
+            level["actions"][i]["tick"] = json!(press);
+            level["actions"][i]["land_tick"] = json!(l0.actions[i].land_tick - shift);
+            let Ok(l) = Level::from_json(&level) else { continue };
+            let golden = l.golden_trace(&f.p);
+            if golden.get((press - l.start_tick) as usize).is_none_or(|b| b.grounded) {
+                continue;
+            }
+            let song = f.song();
+            let run = play(&l, &f.p, &song, &l.golden_events(&song), None, Assists::default(), &golden, false);
+            if !run.cleared || run.deaths > 0 {
+                continue; // the earlier jump no longer fits this level's terrain
+            }
+            assert_eq!(takeoffs(&run), jumps, "d{d}: action {i} pressed at {press}, buffered");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "some buffered press still clears its level");
+}
