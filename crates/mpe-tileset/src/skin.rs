@@ -438,7 +438,7 @@ pub fn skin(level: &Value, ts: &Tileset) -> Outcome<Value> {
                     return true;
                 }
                 let t = &ts.tiles[decor_tiles[s - 1]];
-                if !in_zone(t, zone.as_deref()) || t.frames.is_empty() {
+                if !in_zone(t, zone.as_deref()) || !ts.drawable(t) {
                     return false;
                 }
                 let ty = o + row;
