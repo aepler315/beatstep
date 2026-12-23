@@ -840,3 +840,36 @@ fn a_release_queued_after_a_death_holds_across_the_respawn() {
     let r = mpe_score::score_replay(&f.level, &f.beats, &f.p, &s.replay()).unwrap();
     assert_eq!(r["deaths"], s.report()["deaths"]);
 }
+
+/// The beat cue's grid follows the section a press is judged in: standing still on the last
+/// platform of a section while the music moves into the next, the judging section stays the
+/// platform's (12 sec 3 and 6, SPEC-NOTES 57ag).
+#[test]
+fn the_judging_section_is_the_platform_stood_on() {
+    let f = fx(4);
+    let l = f.l();
+    let a = (0..l.actions.len() - 1)
+        .find(|&i| l.actions[i].judged && l.actions[i + 1].section != l.actions[i].section)
+        .expect("an action ends its section");
+    let golden = l.golden_events(&f.song());
+    let mut s = f.session();
+    assert_eq!(s.judging_section(), s.player().standing_on().map(|i| l.actions[i].section));
+    // Play the golden path until the player stands on action a's platform, then let go.
+    let mut t = l.start_tick;
+    let mut next = 0;
+    while s.player().standing_on() != Some(a) || !s.player().body.grounded {
+        while next < golden.len() && golden[next][0] <= t {
+            s.input_at(golden[next]);
+            next += 1;
+        }
+        t += 1;
+        s.catch_up(t);
+        assert!(t < l.actions[a].tick + 240, "the golden path reaches action {a}'s platform");
+    }
+    assert_eq!(s.judging_section(), Some(l.actions[a].section));
+    s.input_at([t + 1, 0, 0]);
+    s.catch_up(l.actions[a + 1].tick + 240);
+    assert_eq!(s.player().standing_on(), Some(a), "still on the platform");
+    assert_eq!(s.judging_section(), Some(l.actions[a].section));
+    assert_ne!(s.judging_section(), Some(l.actions[a + 1].section), "the music has moved on");
+}
