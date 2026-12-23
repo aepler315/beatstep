@@ -101,6 +101,12 @@ impl Session {
     pub fn player(&self) -> &Player {
         &self.pl
     }
+    /// The structure section whose grid the next press is judged on: that of the action whose
+    /// platform the player stands on, or `None` off every action's platform (12 sec 3 and 6,
+    /// SPEC-NOTES 57ag).
+    pub fn judging_section(&self) -> Option<usize> {
+        self.pl.standing_on().and_then(|a| self.cx.level.actions.get(a)).map(|a| a.section)
+    }
     pub fn tick(&self) -> i64 {
         self.pl.tick
     }
