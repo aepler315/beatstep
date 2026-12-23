@@ -239,15 +239,25 @@ def main():
     mel_got = np.asarray(got["mel"], dtype=np.float64).reshape(n_mel_frames, N_MELS)
     if mel.shape != mel_got.shape:
         raise SystemExit(f"mel shape: reference {mel.shape}, port {mel_got.shape}")
-    mel_err = np.abs(mel - mel_got).max()
-    print(f"log-mel: {mel.shape[0]} frames, max abs difference {mel_err:.2e}")
-    if mel_err > 2e-4:
+    # NaN or infinity (the port writes them as JSON null) would make every difference NaN, and
+    # NaN > limit is false, so non-finite values fail outright (SPEC-NOTES 100f).
+    if not (np.isfinite(mel).all() and np.isfinite(mel_got).all()):
+        print("log-mel: non-finite values")
         fails.append("log-mel")
+    else:
+        mel_err = np.abs(mel - mel_got).max()
+        print(f"log-mel: {mel.shape[0]} frames, max abs difference {mel_err:.2e}")
+        if mel_err > 2e-4:
+            fails.append("log-mel")
 
     # The model runs on the port's own spectrogram so that the two checks are independent.
     beat, down = split_predict_aggregate(mel_got, w, hp)
     for name, ref, port in (("beat", beat, got["beat"]), ("downbeat", down, got["downbeat"])):
         port = np.asarray(port, dtype=np.float64)
+        if ref.shape != port.shape or not (np.isfinite(ref).all() and np.isfinite(port).all()):
+            print(f"{name}: non-finite values or a shape mismatch")
+            fails.append(name)
+            continue
         scale = max(1.0, np.abs(ref).max())
         err = np.abs(ref - port).max()
         agree = np.mean((ref >= 0) == (port >= 0))
