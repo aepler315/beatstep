@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Renderer, animFrame, gridCells } from '../../web/src/render.js';
 import { Player, ctxUsAt, outputLatencyUs, tailFrames } from '../../web/src/audio.js';
 import { Controls, RIGHT, JUMP, typingTarget } from '../../web/src/input.js';
-import { StoredNumber, afterBoot, beatAt, begin, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced } from '../../web/src/frame.js';
+import { StoredNumber, afterBoot, beatAt, begin, browserDecode, cueLevel, hiddenPause, exclusive, latest, sectionAt, sectionStartBeats, startUp, trackReplaced, wantsBrowserDecode } from '../../web/src/frame.js';
 
 let checks = 0;
 async function check(name, fn) {
@@ -806,6 +806,29 @@ await check('a start during a death fade cancels the fade, so its stop does not 
   player.fadeOut(0.02);
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(player.anchor, null, 'a fade left alone still stops');
+});
+
+await check('a file only the browser can decode is decoded there and interleaved (ING-05)', async () => {
+  const unsupported = JSON.stringify({ diagnostics: [{ level: 'error', code: 'ING_UNSUPPORTED', message: 'opus' }] });
+  assert.equal(wantsBrowserDecode(unsupported), true);
+  assert.equal(wantsBrowserDecode(JSON.stringify({ diagnostics: [{ code: 'ING_TOO_LONG' }] })), false);
+  assert.equal(wantsBrowserDecode('that song is no longer loaded'), false);
+  assert.equal(wantsBrowserDecode(undefined), false);
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  let given = null;
+  const ctx = {
+    async decodeAudioData(b) {
+      given = b;
+      const chans = [new Float32Array([0.1, 0.2, 0.3]), new Float32Array([-0.1, -0.2, -0.3])];
+      return { numberOfChannels: 2, length: 3, sampleRate: 44100, getChannelData: (c) => chans[c] };
+    },
+  };
+  const pcm = await browserDecode(ctx, bytes);
+  assert.notEqual(given, bytes, 'the decoder gets a copy');
+  assert.equal(bytes.byteLength, 3, 'the bytes stay usable to send on');
+  assert.equal(pcm.rate, 44100);
+  assert.equal(pcm.channels, 2);
+  assert.deepEqual(Array.from(pcm.interleaved), Array.from(new Float32Array([0.1, -0.1, 0.2, -0.2, 0.3, -0.3])));
 });
 
 console.log(`shell units: ${checks} checks passed`);
