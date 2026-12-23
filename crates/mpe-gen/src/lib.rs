@@ -365,6 +365,9 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
         }
         let zone = |a: i64, b: i64, free: bool| {
             let mut z = json!({"tx0": a, "tx1": b, "section": i, "label": s.label, "intensity": s.intensity});
+            if let Some(f) = &s.function {
+                z["function"] = json!(f);
+            }
             if free {
                 z["free_play"] = json!(true);
             }

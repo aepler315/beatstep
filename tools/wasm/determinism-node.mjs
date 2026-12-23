@@ -17,6 +17,7 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 const base = dirname(manifestPath);
 const fixtures = [];
 const audio = [];
+const tilesets = [];
 for (const item of manifest.items) {
   if (item.kind === 'fixture') {
     // Pass the raw text through so JS never reparses numbers.
@@ -26,6 +27,11 @@ for (const item of manifest.items) {
     const got = createHash('sha256').update(bytes).digest('hex');
     if (item.sha256 && got !== item.sha256) throw new Error(`${item.path}: sha256 ${got}, manifest says ${item.sha256}`);
     audio.push([item.id, bytes]);
+  } else if (item.kind === 'tileset') {
+    const bytes = readFileSync(join(base, item.path));
+    const got = createHash('sha256').update(bytes).digest('hex');
+    if (item.sha256 && got !== item.sha256) throw new Error(`${item.path}: sha256 ${got}, manifest says ${item.sha256}`);
+    tilesets.push([item.id, bytes]);
   } else {
     throw new Error(`unsupported kind ${item.kind}`);
   }
@@ -33,6 +39,9 @@ for (const item of manifest.items) {
 process.stdout.write(wasm.determinism_lines(`[${fixtures.join(',')}]`) + '\n');
 for (const [id, bytes] of audio) {
   process.stdout.write(wasm.audio_lines(id, bytes) + '\n');
+}
+for (const [id, bytes] of tilesets) {
+  process.stdout.write(wasm.tileset_lines(`[${fixtures.join(',')}]`, id, bytes) + '\n');
 }
 
 const vectorFails = JSON.parse(wasm.check_detcore_vectors(readFileSync('spec/vectors/detcore.json', 'utf8')));

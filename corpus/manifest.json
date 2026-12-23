@@ -98,6 +98,12 @@
    "kind": "audio",
    "path": "audio/det_kit_48k.ogg",
    "sha256": "ef967462835faf74ca40523f7e3adf82676d5a55a8d43d8512e03296bcf5a9e9"
+  },
+  {
+   "id": "default",
+   "kind": "tileset",
+   "path": "../assets/tilesets/default.mptiles",
+   "sha256": "4413176b2bd999f7016d9719c4bb6e2af9d35fbcfb075a19265634c997b2bd79"
   }
  ]
 }

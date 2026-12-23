@@ -1,0 +1,540 @@
+{
+ "schema": "mpe.tileset/1",
+ "id": "default",
+ "name": "Meadow",
+ "version": "1.0.0",
+ "authors": [
+  "beatstep contributors"
+ ],
+ "license": "CC0-1.0",
+ "description": "The default tileset: grass and dirt, spikes, planks, notes to collect, and three skies that follow the song's sections.",
+ "tile_px": 16,
+ "atlases": [
+  {
+   "file": "atlas.png"
+  }
+ ],
+ "tiles": [
+  {
+   "key": "ground",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    240,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_0",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    0,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_1",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    16,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_2",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    32,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_3",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    48,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_4",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    64,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_5",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    80,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_6",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    96,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_7",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    112,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_8",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    128,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_9",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    144,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_10",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    160,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_11",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    176,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_12",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    192,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_13",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    208,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "ground_14",
+   "role": "solid",
+   "atlas": 0,
+   "rect": [
+    224,
+    0,
+    16,
+    16
+   ],
+   "autotile": "ground"
+  },
+  {
+   "key": "spikes",
+   "role": "hazard",
+   "atlas": 0,
+   "rect": [
+    0,
+    16,
+    16,
+    16
+   ]
+  },
+  {
+   "key": "plank",
+   "role": "oneway",
+   "atlas": 0,
+   "rect": [
+    16,
+    16,
+    16,
+    16
+   ]
+  },
+  {
+   "key": "note",
+   "role": "collectible",
+   "atlas": 0,
+   "frames": [
+    [
+     32,
+     16,
+     16,
+     16
+    ],
+    [
+     48,
+     16,
+     16,
+     16
+    ]
+   ],
+   "anim": "beat"
+  },
+  {
+   "key": "checkpoint",
+   "role": "checkpoint",
+   "atlas": 0,
+   "frames": [
+    [
+     64,
+     16,
+     16,
+     16
+    ],
+    [
+     80,
+     16,
+     16,
+     16
+    ]
+   ],
+   "anim": "beat"
+  },
+  {
+   "key": "tuft",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    96,
+    16,
+    16,
+    16
+   ],
+   "anchor": "on_ground",
+   "weight": 120
+  },
+  {
+   "key": "flower_pink",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    112,
+    16,
+    16,
+    16
+   ],
+   "anchor": "on_ground",
+   "weight": 60
+  },
+  {
+   "key": "flower_violet",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    128,
+    16,
+    16,
+    16
+   ],
+   "anchor": "on_ground",
+   "weight": 60,
+   "zone": "night"
+  },
+  {
+   "key": "rock",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    144,
+    16,
+    16,
+    16
+   ],
+   "anchor": "on_ground",
+   "weight": 40
+  },
+  {
+   "key": "cloud",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    160,
+    16,
+    16,
+    16
+   ],
+   "anchor": "background",
+   "weight": 4
+  },
+  {
+   "key": "vine",
+   "role": "decor",
+   "atlas": 0,
+   "rect": [
+    176,
+    16,
+    16,
+    16
+   ],
+   "anchor": "under_ceiling",
+   "weight": 80
+  },
+  {
+   "key": "sky_day",
+   "role": "background",
+   "atlas": 0,
+   "rect": [
+    192,
+    16,
+    16,
+    16
+   ]
+  },
+  {
+   "key": "sky_night",
+   "role": "background",
+   "atlas": 0,
+   "rect": [
+    208,
+    16,
+    16,
+    16
+   ]
+  },
+  {
+   "key": "sky_dusk",
+   "role": "background",
+   "atlas": 0,
+   "rect": [
+    224,
+    16,
+    16,
+    16
+   ]
+  },
+  {
+   "key": "player",
+   "role": "player",
+   "atlas": 0,
+   "frames": [
+    [
+     0,
+     32,
+     16,
+     24
+    ],
+    [
+     16,
+     32,
+     16,
+     24
+    ]
+   ],
+   "anim": "beat"
+  },
+  {
+   "key": "goal",
+   "role": "goal",
+   "atlas": 0,
+   "frames": [
+    [
+     32,
+     32,
+     16,
+     32
+    ],
+    [
+     48,
+     32,
+     16,
+     32
+    ]
+   ],
+   "anim": "half_beat"
+  }
+ ],
+ "autotile": {
+  "ground": {
+   "mode": "bitmask4",
+   "map": {
+    "0": "ground_0",
+    "1": "ground_1",
+    "2": "ground_2",
+    "3": "ground_3",
+    "4": "ground_4",
+    "5": "ground_5",
+    "6": "ground_6",
+    "7": "ground_7",
+    "8": "ground_8",
+    "9": "ground_9",
+    "10": "ground_10",
+    "11": "ground_11",
+    "12": "ground_12",
+    "13": "ground_13",
+    "14": "ground_14",
+    "15": "ground"
+   }
+  }
+ },
+ "zones": {
+  "default": {
+   "labels": [],
+   "background": "sky_day"
+  },
+  "night": {
+   "labels": [
+    "B",
+    "verse"
+   ],
+   "background": "sky_night",
+   "tint": "#8c96ff"
+  },
+  "dusk": {
+   "labels": [
+    "C",
+    "chorus"
+   ],
+   "min_intensity": 500,
+   "background": "sky_dusk",
+   "tint": "#ffd08a"
+  }
+ },
+ "parallax": [
+  {
+   "file": "hills.png",
+   "factor_permille": 300,
+   "beat_pulse": true
+  }
+ ],
+ "decor_example": {
+  "width": 8,
+  "height": 6,
+  "cells": [
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "tuft",
+   "",
+   "flower_pink",
+   "tuft",
+   "rock",
+   "",
+   "flower_violet",
+   "tuft",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "cloud",
+   "cloud",
+   "",
+   "",
+   "",
+   "cloud",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "vine",
+   "",
+   "",
+   "",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground",
+   "ground"
+  ]
+ },
+ "sfx": {
+  "jump": "sfx/jump.wav",
+  "land": "sfx/land.wav",
+  "collect": "sfx/collect.wav",
+  "checkpoint": "sfx/checkpoint.wav",
+  "death": "sfx/death.wav",
+  "goal": "sfx/goal.wav"
+ }
+}

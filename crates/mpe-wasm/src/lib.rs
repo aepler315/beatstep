@@ -70,3 +70,38 @@ pub fn ingest_report(bytes: &[u8], name: &str) -> String {
 pub fn audio_lines(name: &str, bytes: &[u8]) -> String {
     mpe_beat::selftest::audio_lines(name, bytes).join("\n")
 }
+
+/// Determinism lines for one tileset package (same function the native CLI calls).
+#[wasm_bindgen]
+pub fn tileset_lines(fixtures_json: &str, name: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    let v: Value = serde_json::from_str(fixtures_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let fixtures: Vec<(String, Value)> = v
+        .as_array()
+        .ok_or_else(|| JsValue::from_str("expected an array of [name, artifact]"))?
+        .iter()
+        .map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].clone()))
+        .collect();
+    Ok(mpe_tileset::selftest::tileset_lines(name, bytes, &fixtures).join("\n"))
+}
+
+/// The validation report of a `.mptiles` package (`mpe.tileset-report/1`, or the diagnostics
+/// alone when it does not load).
+#[wasm_bindgen]
+pub fn tileset_report(bytes: &[u8]) -> String {
+    let r = mpe_tileset::load(bytes);
+    let v = match r.value {
+        Some(ts) => ts.summary(&r.diags),
+        None => serde_json::json!({"diagnostics": r.diags}),
+    };
+    serde_json::to_string(&v).unwrap()
+}
+
+/// The skin of a level (`mpe.skin/1`) with a tileset package. Solid, one-way and hazard roles
+/// the package has no art for are drawn with the tiles of `default_bytes`, the default tileset's
+/// package (11 sec 8); bytes that do not load fill nothing. Returns `{skin, diagnostics}`.
+#[wasm_bindgen]
+pub fn skin_level(level_json: &str, bytes: &[u8], default_bytes: &[u8]) -> Result<String, JsValue> {
+    let level: Value = serde_json::from_str(level_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let s = mpe_tileset::skin::skin_package(&level, bytes, default_bytes);
+    Ok(serde_json::json!({"skin": s.value, "diagnostics": s.diags}).to_string())
+}

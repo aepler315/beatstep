@@ -1,0 +1,16 @@
+[package]
+name = "mpe-tileset"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Tileset packages: parse, validate, ids, autotiling, zones and decor (spec 11)"
+
+[dependencies]
+mpe-core.workspace = true
+mpe-physics.workspace = true
+mpe-gen.workspace = true
+mpe-ingest.workspace = true
+serde_json.workspace = true
+miniz_oxide = "0.8"
+png = "0.17"
+crc32fast = "1"

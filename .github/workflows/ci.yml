@@ -116,7 +116,7 @@ jobs:
           path: beat-eval.json
 
   fuzz-smoke:
-    name: decoder fuzz smoke (ING-08)
+    name: fuzz smoke (ING-08, TS-09)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -125,6 +125,10 @@ jobs:
       - run: cargo build --release --locked -p mpe-cli
       - name: Fuzz for 3 minutes (seed is the run number, so a failure replays)
         run: target/release/mpe-cli fuzz-ingest 180 ${{ github.run_number }} fuzz-out corpus/audio/*
+      - name: Fuzz tileset PNGs and packages for 90 seconds each
+        run: |
+          target/release/mpe-cli fuzz-tileset 90 ${{ github.run_number }} fuzz-out assets/tilesets/default/atlas.png assets/tilesets/default/hills.png
+          target/release/mpe-cli fuzz-tileset-package 90 ${{ github.run_number }} fuzz-out assets/tilesets/default.mptiles
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

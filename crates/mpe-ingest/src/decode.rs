@@ -38,7 +38,7 @@ pub struct Decoded {
     pub lossy: bool,
     /// A packet failed or the stream ended early; what was valid is kept.
     pub partial: bool,
-    /// Decoding stopped at `MAX_DECODED_SAMPLES`.
+    /// Decoding stopped at the sample cap (`MAX_DECODED_SAMPLES` for songs).
     pub too_long: bool,
 }
 
@@ -66,6 +66,13 @@ fn container_name(short: &str) -> &'static str {
 pub const MAX_DECODED_SAMPLES: u64 = 1 << 29;
 
 pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<Decoded, DecodeFailure> {
+    decode_capped(bytes, ext_hint, MAX_DECODED_SAMPLES)
+}
+
+/// `decode` with a caller's cap on decoded samples (all channels together). Decoding stops
+/// with `too_long` before a packet would take the PCM past `max_samples`, so at most
+/// `max_samples` samples are ever held. Tileset sounds use a much smaller cap than songs.
+pub fn decode_capped(bytes: &[u8], ext_hint: Option<&str>, max_samples: u64) -> Result<Decoded, DecodeFailure> {
     let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let mut hint = Hint::new();
     if let Some(e) = ext_hint {
@@ -162,7 +169,7 @@ pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<Decoded, DecodeFai
                 }
                 buf.copy_to_vecs_planar::<f32>(&mut planar);
                 let frames = buf.frames();
-                if (data.len() + frames * ch) as u64 > MAX_DECODED_SAMPLES {
+                if (data.len() + frames * ch) as u64 > max_samples {
                     too_long = true;
                     break;
                 }
