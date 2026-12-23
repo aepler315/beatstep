@@ -2,6 +2,7 @@
 // verification run here so the main thread never blocks.
 import init, { Track, stand_in_structure, generate_level } from '../pkg/mpe_wasm.js';
 import { MAX_READ_SECONDS } from './chunks.js';
+import { wantsBrowserDecode } from './frame.js';
 
 const ready = init();
 let track = null;
@@ -12,9 +13,23 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     await ready;
-    if (m.type === 'analyze') {
-      // Decode first: a file that does not decode leaves the loaded track as it was.
-      const next = new Track(new Uint8Array(m.bytes), m.name);
+    if (m.type === 'analyze' || m.type === 'analyze_pcm') {
+      // Decode first: a file that does not decode leaves the loaded track as it was. A file the
+      // built-in decoder cannot read goes back with its bytes so the page can decode it in the
+      // browser and send the audio as 'analyze_pcm' (ING-05, SPEC-NOTES 57ad).
+      let next;
+      try {
+        next = m.type === 'analyze'
+          ? new Track(new Uint8Array(m.bytes), m.name)
+          : Track.from_browser_pcm(new Uint8Array(m.bytes), m.rate, m.channels, m.pcm);
+      } catch (err) {
+        const error = String(err && err.message ? err.message : err);
+        if (m.type === 'analyze' && wantsBrowserDecode(error)) {
+          self.postMessage({ id: m.id, ok: false, error, bytes: m.bytes }, [m.bytes]);
+          return;
+        }
+        throw err;
+      }
       if (track) track.free();
       track = next;
       rev += 1;
