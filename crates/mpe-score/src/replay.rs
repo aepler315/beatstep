@@ -23,6 +23,20 @@ pub struct Replay {
 
 /// The longest song time a replay's loop may name: a day.
 const MAX_LOOP_US: i64 = 86_400_000_000;
+/// Latest tick an event may carry: a level's last tick plus the whole simulation budget. Any
+/// tick a run can reach is below it, and its time in µs stays far inside i64 (SPEC-NOTES 57ab).
+pub const MAX_EVENT_TICK: i64 = crate::level::MAX_LEVEL_TICK + MAX_PLAY_TICKS as i64;
+
+/// `Err` unless `ev` is `[tick, sub_tick_us, buttons]` with each part in range.
+fn check_event(i: usize, ev: &[i64; 3]) -> Result<(), String> {
+    if !(0..=MAX_EVENT_TICK).contains(&ev[0])
+        || !(0..=crate::SUB_TICK_MAX).contains(&ev[1])
+        || !(0..16).contains(&ev[2])
+    {
+        return Err(format!("replay: events[{i}] out of range"));
+    }
+    Ok(())
+}
 
 pub fn default_calibration() -> Value {
     json!({"schema": "mpe.calibration/1", "audio_offset_us": 0, "visual_offset_us": 0, "input_offset_us": 0, "method": "default"})
@@ -75,9 +89,7 @@ impl Replay {
         for (i, e) in v["events"].as_array().ok_or("replay: events")?.iter().enumerate() {
             let get = |k: usize| e.get(k).and_then(|x| x.as_i64()).ok_or_else(|| format!("replay: events[{i}]"));
             let ev = [get(0)?, get(1)?, get(2)?];
-            if ev[0] < 0 || !(0..=crate::SUB_TICK_MAX).contains(&ev[1]) || !(0..16).contains(&ev[2]) {
-                return Err(format!("replay: events[{i}] out of range"));
-            }
+            check_event(i, &ev)?;
             events.push(ev);
         }
         let looped = match v.get("loop") {
@@ -168,13 +180,15 @@ pub fn events_from_bytes(b: &[u8]) -> Result<Vec<[i64; 3]>, String> {
     }
     let mut out = Vec::with_capacity(n);
     let mut prev = 0i64;
-    for _ in 0..n {
+    for i in 0..n {
         let z = get(b, &mut p)?;
         let d = (z >> 1) as i64 ^ -((z & 1) as i64);
         prev = prev.checked_add(d).ok_or("replay events: tick overflow")?;
         let sub = get(b, &mut p)? as i64;
         let buttons = get(b, &mut p)? as i64;
-        out.push([prev, sub, buttons]);
+        let ev = [prev, sub, buttons];
+        check_event(i, &ev)?;
+        out.push(ev);
     }
     if p != b.len() {
         return Err("replay events: trailing bytes".into());

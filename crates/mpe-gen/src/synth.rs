@@ -71,8 +71,9 @@ pub fn structure_from_beats(b: &Value) -> Value {
         v.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default()
     };
     let n = ints(&b["beats"]).len();
+    // Checked as the full integer: narrowing first would wrap 2^32 + 1 to beat 1 on wasm32 only.
     let mut downs: Vec<usize> =
-        ints(&b["downbeats"]).into_iter().filter(|&d| d >= 0 && (d as usize) < n).map(|d| d as usize).collect();
+        ints(&b["downbeats"]).into_iter().filter_map(|d| usize::try_from(d).ok().filter(|&d| d < n)).collect();
     downs.sort();
     downs.dedup();
     if downs.is_empty() {
