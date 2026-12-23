@@ -672,3 +672,20 @@ fn a_buffered_golden_press_owns_the_platform_it_takes_off_from() {
     }
     assert!(checked > 0, "some buffered press still clears its level");
 }
+
+/// An action naming a section past the level's sections is refused at full width, so 2^32 + 1
+/// is an error natively as on wasm32 instead of being scored with defaults (SPEC-NOTES 57am).
+#[test]
+fn action_sections_past_the_sections_are_refused_on_every_target() {
+    let f = fx(3);
+    let n = f.level["zones"].as_array().unwrap().iter().filter_map(|z| z["section"].as_u64()).max().unwrap() + 1;
+    for bad in [json!(n), json!(4_294_967_297u64), json!(-1)] {
+        let mut level = f.level.clone();
+        level["actions"][0]["section"] = bad.clone();
+        let e = Level::from_json(&level).err().unwrap_or_else(|| panic!("section {bad} was accepted"));
+        assert!(e.contains("out of range"), "{bad}: {e}");
+    }
+    let mut level = f.level.clone();
+    level["actions"][0]["section"] = json!(n - 1);
+    assert!(Level::from_json(&level).is_ok());
+}
