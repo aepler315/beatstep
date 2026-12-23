@@ -160,6 +160,7 @@ export class Player {
 
   /** Song time `songUs` plays at context time `ctxTime` (s). */
   start(songUs, ctxTime, ratePermille = 1000) {
+    this.cancelFade();
     this.stop();
     const frame = usToFrame(songUs, this.pcm.rate);
     this.anchor = { frame, ctxTime, ratePermille };
@@ -257,17 +258,31 @@ export class Player {
     this.seamFade = null;
   }
 
-  /** Fade out over `seconds` (death, 13 sec 4), then stop. */
+  /**
+   * Fade out over `seconds` (death, 13 sec 4), then stop. A `start` before the fade ends cancels
+   * it, so the fade's stop never cuts the new playback (SPEC-NOTES 57aa).
+   */
   fadeOut(seconds) {
+    this.cancelFade();
     const t = this.ctx.currentTime;
     this.gain.gain.cancelScheduledValues(t);
     this.gain.gain.setValueAtTime(this.gain.gain.value, t);
     this.gain.gain.linearRampToValueAtTime(0, t + seconds);
-    setTimeout(() => {
+    this.fadeTimer = setTimeout(() => {
+      this.fadeTimer = null;
       this.stop();
       this.gain.gain.cancelScheduledValues(this.ctx.currentTime);
       this.gain.gain.value = 1;
     }, seconds * 1000);
+  }
+
+  /** Drops a pending fade and puts the volume back. */
+  cancelFade() {
+    if (!this.fadeTimer) return;
+    clearTimeout(this.fadeTimer);
+    this.fadeTimer = null;
+    this.gain.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.gain.gain.value = 1;
   }
 
   /** A one-shot sound (tileset sfx). Resolves once it has played to its end. */

@@ -21,6 +21,11 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use world::{to_grid, Col, FLOOR_TY, ORIGIN_TY};
 
+/// The widest timing window a level may ask for, in ms. `forgiveness_ms` beyond it, or below 0,
+/// is used as the nearest bound, so an imported value cannot overflow when it becomes ticks
+/// (SPEC-NOTES 34r).
+pub const MAX_FORGIVENESS_MS: i64 = 10_000;
+
 pub const GEN_VERSION: &str = "mpe-gen/1.3.0";
 /// Repair rounds after the first build (10 sec 8.4).
 const MAX_REPAIRS: usize = 8;
@@ -198,7 +203,12 @@ pub fn generate(inp: &GenInput) -> Outcome<GenOutput> {
             .push(Diag::warning("GEN_UNSUPPORTED_PARAM", "rhythm_hazards is reserved for a later version and ignored"));
     }
     if let Some(f) = inp.params.forgiveness_ms {
-        if !(40..=400).contains(&f) {
+        if !(0..=MAX_FORGIVENESS_MS).contains(&f) {
+            diags.push(Diag::warning(
+                "GEN_PARAM_UNUSUAL",
+                format!("forgiveness_ms {f} is outside 0 to {MAX_FORGIVENESS_MS}; the nearest of those is used"),
+            ));
+        } else if !(40..=400).contains(&f) {
             diags
                 .push(Diag::warning("GEN_PARAM_UNUSUAL", format!("forgiveness_ms {f} is outside the usual 40 to 400")));
         }
