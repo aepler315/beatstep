@@ -248,3 +248,34 @@ export function latest() {
     return () => mine === n;
   };
 }
+
+/**
+ * True when an analysis failed only because the built-in decoder cannot read the file
+ * (`ING_UNSUPPORTED`), so the browser may decode it instead (ING-05, SPEC-NOTES 57ad). `error`
+ * is the worker's error text, a JSON object with `diagnostics` when the engine refused the file.
+ */
+export function wantsBrowserDecode(error) {
+  try {
+    const d = JSON.parse(error).diagnostics;
+    return Array.isArray(d) && d.some((x) => x.code === 'ING_UNSUPPORTED');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decodes `bytes` with the browser into interleaved PCM at the context's rate, for the engine's
+ * browser fallback (ING-05). `ctx` is any context with `decodeAudioData`, such as an
+ * `OfflineAudioContext`; `bytes` stays usable, since the decoder gets a copy.
+ */
+export async function browserDecode(ctx, bytes) {
+  const b = await ctx.decodeAudioData(bytes.slice(0));
+  const ch = b.numberOfChannels;
+  const n = b.length;
+  const out = new Float32Array(n * ch);
+  for (let c = 0; c < ch; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < n; i++) out[i * ch + c] = d[i];
+  }
+  return { rate: b.sampleRate, channels: ch, interleaved: out };
+}
